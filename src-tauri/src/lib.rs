@@ -2,7 +2,6 @@ use std::fs;
 use std::path::PathBuf;
 pub mod utils;
 pub mod commands;
-pub mod error;
 
 use commands::{
     copr_browser::{disable_copr, enable_copr, search_copr, list_system_coprs},
@@ -552,7 +551,6 @@ pub fn run() {
                 std::process::exit(0);
             }
         })
-        .plugin(tauri_plugin_dialog::init())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

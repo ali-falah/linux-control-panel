@@ -97,3 +97,6 @@ NEVER:
 Before writing each function, type, constant, or style rule: search first. If found, reuse. If not found, place it where it can be reused by future code.
 
 This applies to: Rust code, Svelte components, CSS/styles, TypeScript utilities, test helpers, fixture setup code, error messages, and argv/command shapes.
+
+Always remember safty first when coding consider the user can damage the system so write always safty code.
+Always answer me with summary (short answers) aviod long messages.

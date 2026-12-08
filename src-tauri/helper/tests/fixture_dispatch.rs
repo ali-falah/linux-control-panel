@@ -22,7 +22,11 @@
 #[allow(dead_code)]
 mod root_policy;
 
-use root_policy::{POLKIT_RULE_FILE, POLKIT_RULE_TEXT, PROFILE_D_DIR};
+use root_policy::{
+    AUTH_FALLBACK_SENTINEL, AUDIT_LOG_AUDIT_SELECTOR, AUDIT_LOG_AUTH_SELECTOR,
+    AUDIT_LOG_LINE_LIMIT, AUDIT_LOG_PATH, AUTH_LOG_PATHS, HOSTS_FILE, POLKIT_RULE_FILE,
+    POLKIT_RULE_TEXT, PROFILE_D_DIR, READ_AUDIT_LOG_ACTION,
+};
 
 use std::process::Command;
 use std::sync::MutexGuard;
@@ -73,6 +77,9 @@ fn build_fixture() {
     // 0700 so the pin check ('no group/world write bits') passes
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&profile_d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // the pinned parent of /etc/hosts must be owned by the fixture identity
+    // and not group/world-writable
+    std::fs::set_permissions(&etc, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     for dir in [
         etc.join("polkit-1/rules.d"),
@@ -88,11 +95,19 @@ fn build_fixture() {
         // the web root the www verbs pin (0700 for the same pin check)
         var.join("www"),
         var.join("www/html"),
+        // the fixed root-owned logs the read action pins
+        var.join("log"),
+        var.join("log/audit"),
     ] {
         std::fs::create_dir_all(dir).unwrap();
     }
     let www_root = var.join("www");
     std::fs::set_permissions(&www_root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // the log parent the read action pins must pass the same ownership/write
+    // check as the other privileged destinations
+    let log_root = var.join("log");
+    std::fs::set_permissions(&log_root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(log_root.join("audit"), std::fs::Permissions::from_mode(0o700)).unwrap();
 
     // a fixture account: tfuser, the uid/gid of the test process, home is a
     // fixture directory (the write action creates .ssh inside it)
@@ -454,13 +469,10 @@ fn install_polkit_rule_refuses_any_other_content() {
     );
 }
 
-// ── write_repo_file: deliberate fail-closed dispatch ─────────────────────────
+// ── write_repo_file: validated named action ──────────────────────────────────
 
 #[test]
-fn write_repo_file_stays_unregistered_and_fails_closed() {
-    // The action is fully implemented for a future, explicitly authorised
-    // step (scope C) but deliberately not registered: a valid fixture path
-    // and valid content — still exit 2, still no file.
+fn write_repo_file_dispatch_writes_a_validated_file() {
     let dest = format!("{FIXTURE_ROOT}/etc/yum.repos.d/fixture.repo");
     let content = "[fixture]\n\
          name=Fixture\n\
@@ -469,17 +481,97 @@ fn write_repo_file_stays_unregistered_and_fails_closed() {
          enabled=1\n";
     let _guard = fixture();
     let run = run_helper(&["write_repo_file", &dest], content);
+    assert_eq!(run.code, 0, "a valid write must exit 0: {run:?}");
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), content);
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(&dest).unwrap();
+    assert_eq!(meta.mode() & 0o777, 0o644, "a new repo file must be 0644");
     assert_eq!(
-        run.code, 2,
-        "an unregistered action must fail closed: {run:?}"
+        meta.uid(),
+        rustix::process::getuid().as_raw(),
+        "the fixture file must be owned by the privileged identity"
     );
-    assert!(
-        run.stderr.starts_with("lcp-admin:"),
-        "the refusal must come from the helper itself: {run:?}"
+}
+
+#[test]
+fn write_repo_file_refuses_unpinned_paths_and_unsafe_content() {
+    let dest = format!("{FIXTURE_ROOT}/etc/yum.repos.d/fixture.repo");
+    let valid = "[fixture]\nname=Fixture\nbaseurl=https://mirror.example.org/fedora/\ngpgcheck=1\n";
+    let _guard = fixture();
+
+    // a path outside the package manager's repository directories
+    refusing(
+        &["write_repo_file", "/etc/shadow"],
+        valid,
+        "only repository-file destinations are pinned",
+    );
+    // signature verification can never be disabled by the content channel
+    refusing(
+        &["write_repo_file", &dest],
+        "[fixture]\nbaseurl=https://mirror.example.org/fedora/\ngpgcheck=0\n",
+        "signature checking must stay enabled",
     );
     assert!(
         !std::path::Path::new(&dest).exists(),
-        "no repository file may be written while the action is unregistered"
+        "a refused action must not create the destination"
+    );
+}
+
+// ── write_hosts_file ─────────────────────────────────────────────────────────
+
+#[test]
+fn write_hosts_file_dispatch_writes_the_pinned_file() {
+    let _guard = fixture();
+    let content =
+        "# Local hosts\n127.0.0.1\tlocalhost localhost.localdomain\n::1\tlocalhost ip6-localhost\n";
+
+    let run = run_helper(&["write_hosts_file"], content);
+    assert_eq!(run.code, 0, "a valid write must exit 0: {run:?}");
+    assert_eq!(std::fs::read_to_string(HOSTS_FILE).unwrap(), content);
+
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(HOSTS_FILE).unwrap();
+    assert_eq!(meta.mode() & 0o777, 0o644, "a new hosts file must be 0644");
+    assert_eq!(
+        meta.uid(),
+        rustix::process::getuid().as_raw(),
+        "the fixture file must be owned by the privileged identity"
+    );
+    // a rewrite keeps one revision backup and leaves no temp siblings
+    let changed = "127.0.0.2\tother\n";
+    let run = run_helper(&["write_hosts_file"], changed);
+    assert_eq!(run.code, 0, "the rewrite must exit 0: {run:?}");
+    assert_eq!(std::fs::read_to_string(HOSTS_FILE).unwrap(), changed);
+    let parent = std::path::Path::new(HOSTS_FILE).parent().unwrap();
+    let backups: Vec<_> = std::fs::read_dir(parent)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with("hosts.") && name.ends_with(".bak"))
+        .collect();
+    assert_eq!(backups.len(), 1, "a rewrite must keep one revision: {backups:?}");
+    assert_eq!(
+        std::fs::read_to_string(parent.join(&backups[0])).unwrap(),
+        content,
+        "the backup must hold the previous revision"
+    );
+}
+
+#[test]
+fn write_hosts_file_refuses_extra_arguments_and_unsafe_content() {
+    let _guard = fixture();
+    refusing(
+        &["write_hosts_file", "/etc/shadow"],
+        "127.0.0.1 localhost\n",
+        "the destination is a constant, never an argument",
+    );
+    refusing(
+        &["write_hosts_file"],
+        "127.0.0.1\tlocalhost\0evil\n",
+        "control bytes must be refused",
+    );
+    assert!(
+        !std::path::Path::new(HOSTS_FILE).exists(),
+        "a refused action must not create the destination"
     );
 }
 
@@ -1737,4 +1829,84 @@ mod nginx_www_dispatch {
             stderr: String::from_utf8_lossy(&out.stderr).to_string(),
         })
     }
+}
+
+// ── read_audit_log ───────────────────────────────────────────────────────────
+
+#[test]
+fn read_audit_log_auth_keeps_precedence_and_the_fallback_sentinel() {
+    let _guard = fixture();
+    let args = [READ_AUDIT_LOG_ACTION, AUDIT_LOG_AUTH_SELECTOR];
+
+    // neither log readable: the panel's exact fallback sentinel
+    let run = run_helper(&args, "");
+    assert_eq!(run.code, 0, "a missing log is not an error: {run:?}");
+    assert_eq!(run.stdout.trim(), AUTH_FALLBACK_SENTINEL);
+
+    // auth.log on its own is used
+    std::fs::write(AUTH_LOG_PATHS[1], "auth only\n").unwrap();
+    let run = run_helper(&args, "");
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.stdout, "auth only\n");
+
+    // secure wins as soon as it exists — auth.log is not appended
+    std::fs::write(AUTH_LOG_PATHS[0], "secure first\n").unwrap();
+    let run = run_helper(&args, "");
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.stdout, "secure first\n");
+}
+
+#[test]
+fn read_audit_log_audit_tails_the_newest_lines() {
+    let _guard = fixture();
+    let args = [READ_AUDIT_LOG_ACTION, AUDIT_LOG_AUDIT_SELECTOR];
+
+    // missing flat audit log: empty output, successful read
+    let run = run_helper(&args, "");
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+
+    // more lines than the shared limit: only the newest ones are printed
+    let total = AUDIT_LOG_LINE_LIMIT + 3;
+    let content: String = (0..total).map(|index| format!("line {index}\n")).collect();
+    std::fs::write(AUDIT_LOG_PATH, content).unwrap();
+    let run = run_helper(&args, "");
+    assert_eq!(run.code, 0, "{run:?}");
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(lines.len(), AUDIT_LOG_LINE_LIMIT);
+    let last = format!("line {}", total - 1);
+    assert_eq!(lines.first(), Some(&"line 3"));
+    assert_eq!(lines.last(), Some(&last.as_str()));
+}
+
+#[test]
+fn read_audit_log_refuses_bad_selectors_and_symlinked_logs() {
+    let _guard = fixture();
+
+    refusing(
+        &[READ_AUDIT_LOG_ACTION],
+        "",
+        "the selector is required",
+    );
+    refusing(
+        &[READ_AUDIT_LOG_ACTION, "/etc/shadow"],
+        "",
+        "only auth and audit are selectors",
+    );
+    refusing(
+        &[READ_AUDIT_LOG_ACTION, AUDIT_LOG_AUTH_SELECTOR, "extra"],
+        "",
+        "exactly one selector",
+    );
+
+    // a symlink planted at a fixed log path is refused, never followed
+    let source = format!("{FIXTURE_ROOT}/etc/hosts-log-secret");
+    std::fs::write(&source, "secret\n").unwrap();
+    std::os::unix::fs::symlink(&source, AUTH_LOG_PATHS[0]).unwrap();
+    refusing(
+        &[READ_AUDIT_LOG_ACTION, AUDIT_LOG_AUTH_SELECTOR],
+        "",
+        "symlinked fixed logs are refused",
+    );
+    assert!(!std::path::Path::new(AUTH_LOG_PATHS[1]).exists());
 }

@@ -18,6 +18,7 @@
     uiStore.initTheme();
     uiStore.initOled();
     uiStore.initDrawerDock();
+    uiStore.initTableDensity();
     uiStore.initSearchHistory();
     uiStore.initVisibilityListener();
     dnfStore.initGlobalListeners();

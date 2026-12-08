@@ -1112,21 +1112,29 @@ pub const ENVIRONMENT_CONTENT_MAX: usize = 256 * 1024;
 /// The one file the `write_environment_file` helper action may publish.
 pub const ENVIRONMENT_PATH: &str = "/etc/environment";
 
-/// `/etc/environment` is data read by PAM, not a shell script. The panel
-/// validates the variables it edits itself; this helper-side policy only keeps
-/// the file readable and bounded (valid UTF-8, no NUL/CR, sane line length,
-/// size limit) so a malformed document can never reach the PAM parser. The
-/// caller is a wheel member who authenticated through PolicyKit — the path is
-/// the restriction this action adds, and it is a constant.
-pub fn validate_environment_content(content: &str) -> Result<(), String> {
-    if content.len() > ENVIRONMENT_CONTENT_MAX {
-        return Err("The environment file is too large.".to_string());
+/// The one file the `write_hosts_file` helper action may publish.
+#[cfg(not(feature = "test-fixture"))]
+pub const HOSTS_FILE: &str = "/etc/hosts";
+#[cfg(feature = "test-fixture")]
+pub const HOSTS_FILE: &str = "/tmp/lcp-admin-test-fixture/etc/hosts";
+
+/// Upper bound for hosts-file content; shared with the helper so its
+/// `write_hosts_file` action imposes the same stdin limit.
+pub const HOSTS_CONTENT_MAX: usize = 256 * 1024;
+
+/// Bounded, line-oriented data check shared by the two privileged actions
+/// whose files are data (read by PAM/the resolver), not shell scripts. The
+/// authenticated caller's content is accepted as-is; the pinned destination
+/// is the restriction each action adds.
+fn validate_plain_data_document(content: &str, max: usize, what: &str) -> Result<(), String> {
+    if content.len() > max {
+        return Err(format!("The {what} is too large."));
     }
     if content.contains('\0') {
-        return Err("The environment file must not contain NUL bytes.".to_string());
+        return Err(format!("The {what} must not contain NUL bytes."));
     }
     if content.contains('\r') {
-        return Err("The environment file must use LF line endings.".to_string());
+        return Err(format!("The {what} must use LF line endings."));
     }
     for (index, line) in content.lines().enumerate() {
         if line.len() > 8192 {
@@ -1134,6 +1142,25 @@ pub fn validate_environment_content(content: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `/etc/environment` is data read by PAM, not a shell script. The panel
+/// validates the variables it edits itself; this helper-side policy only keeps
+/// the file readable and bounded so a malformed document can never reach the
+/// PAM parser. The caller is a wheel member who authenticated through
+/// PolicyKit — the path is the restriction this action adds, and it is a
+/// constant.
+pub fn validate_environment_content(content: &str) -> Result<(), String> {
+    validate_plain_data_document(content, ENVIRONMENT_CONTENT_MAX, "environment file")
+}
+
+/// `/etc/hosts` is data read by the resolver, not a shell script. The hosts
+/// editor validates its structured entries app-side; this helper-side policy
+/// keeps the document bounded and free of control bytes so a malformed file
+/// can never reach the resolver. As with `/etc/environment`, the destination
+/// is a constant — no caller-supplied path reaches this action.
+pub fn validate_hosts_content(content: &str) -> Result<(), String> {
+    validate_plain_data_document(content, HOSTS_CONTENT_MAX, "hosts file")
 }
 
 // ─── Repository content policy (F-2) ─────────────────────────────────────────
@@ -1145,8 +1172,7 @@ pub fn validate_environment_content(content: &str) -> Result<(), String> {
 // before a privileged write may see it.
 
 /// Upper bound for a repository file's content — shared with the helper, so
-/// its (not yet registered) `write_repo_file` action can impose the same
-/// stdin limit.
+/// its `write_repo_file` action imposes the same stdin limit.
 pub const REPO_CONTENT_MAX: usize = 256 * 1024;
 
 /// The directories a repository file may live in. `--features test-fixture`
@@ -3680,6 +3706,38 @@ const READER_DENIED_PREFIXES: &[&str] = &[
     "/root",
 ];
 
+// ─── audit-log read action (fixed root-owned logs) ────────────────────────────
+//
+// The two panel fallbacks used to read fixed logs through `pkexec bash -c`.
+// They now name one helper action with a selector; no caller-supplied path,
+// count or command reaches the privileged side.
+
+/// The one named action for the panel's fixed root-owned log reads.
+pub const READ_AUDIT_LOG_ACTION: &str = "read_audit_log";
+/// Selector for the auth log fallback (`secure`, then `auth.log`).
+pub const AUDIT_LOG_AUTH_SELECTOR: &str = "auth";
+/// Selector for the command-audit log fallback.
+pub const AUDIT_LOG_AUDIT_SELECTOR: &str = "audit";
+/// Both fallbacks show only the newest this-many lines.
+pub const AUDIT_LOG_LINE_LIMIT: usize = 20_000;
+/// Printed by the auth fallback when neither auth log can be read.
+pub const AUTH_FALLBACK_SENTINEL: &str = "__FALLBACK__";
+
+/// Auth log candidates in the panel's fallback precedence order.
+#[cfg(not(feature = "test-fixture"))]
+pub const AUTH_LOG_PATHS: [&str; 2] = ["/var/log/secure", "/var/log/auth.log"];
+#[cfg(feature = "test-fixture")]
+pub const AUTH_LOG_PATHS: [&str; 2] = [
+    "/tmp/lcp-admin-test-fixture/var/log/secure",
+    "/tmp/lcp-admin-test-fixture/var/log/auth.log",
+];
+
+/// The command-audit log the panel falls back to.
+#[cfg(not(feature = "test-fixture"))]
+pub const AUDIT_LOG_PATH: &str = "/var/log/audit/audit.log";
+#[cfg(feature = "test-fixture")]
+pub const AUDIT_LOG_PATH: &str = "/tmp/lcp-admin-test-fixture/var/log/audit/audit.log";
+
 /// The panel's own log directory inside any user's home (the XDG config
 /// location). A user-owned directory; its contents are only the panel's log.
 fn panel_log_path(path: &str) -> bool {
@@ -4100,8 +4158,10 @@ pub const HELPER_CLEAR_VALUE: &str = "__LCP_CLEAR__";
 // `pub(crate)` so helper/src/main.rs (which includes this file by path) can
 // assert its ROOT_ACTIONS gate list never drifts from this validation list.
 pub(crate) const HELPER_ACTIONS: &[&str] = &[
-    "admin_keep", "install_polkit_rule", "read_user_ssh_keys", "write_user_ssh_keys",
-    "write_profile_sh", "write_environment_file", "restore_profile_sh",
+    "admin_keep", "install_polkit_rule", "read_user_ssh_keys", READ_AUDIT_LOG_ACTION,
+    "write_user_ssh_keys",
+    "write_profile_sh", "write_environment_file", "write_hosts_file", "write_repo_file",
+    "restore_profile_sh",
     "nginx_config_install", "nginx_config_backup", "nginx_restore_backup",
     "nginx_link_site", "nginx_unlink_site", "nginx_config_remove",
     "nginx_www_fs", "nginx_www_install",
@@ -4671,7 +4731,7 @@ fn check_helper_action(args: &[String]) -> Result<(), String> {
             "this action does not exist",
         ));
     }
-    if action == "write_environment_file" {
+    if action == "write_environment_file" || action == "write_hosts_file" {
         if args.len() != 1 {
             return Err(operand_not_allowed(
                 "lcp-admin",
@@ -4679,6 +4739,35 @@ fn check_helper_action(args: &[String]) -> Result<(), String> {
                 "this action takes no arguments (the content arrives on stdin)",
             ));
         }
+        return Ok(());
+    }
+    if action == READ_AUDIT_LOG_ACTION {
+        let [_, selector] = args else {
+            return Err(operand_not_allowed(
+                "lcp-admin",
+                action,
+                "this action takes exactly one log selector: auth or audit",
+            ));
+        };
+        if selector != AUDIT_LOG_AUTH_SELECTOR && selector != AUDIT_LOG_AUDIT_SELECTOR {
+            return Err(operand_not_allowed(
+                "lcp-admin",
+                selector,
+                "the log selector must be auth or audit",
+            ));
+        }
+        return Ok(());
+    }
+    if action == "write_repo_file" {
+        let [_, path] = args else {
+            return Err(operand_not_allowed(
+                "lcp-admin",
+                action,
+                "this action takes exactly one repository file path",
+            ));
+        };
+        ensure_repo_file_path(path)
+            .map_err(|reason| operand_not_allowed("lcp-admin", path, &reason))?;
         return Ok(());
     }
     if action == "audit_setup" {
@@ -6427,7 +6516,9 @@ mod argument_policy_tests {
     use super::{
         ensure_arguments_for_program as check, ensure_program_allowed, is_system_owned_repo_path,
         is_uuid, nmcli_import_allowed_dirs, nmcli_import_path_valid, repo_id_is_protected,
-        repo_override_id_valid, repo_override_option_valid, HELPER_CLEAR_VALUE,
+        repo_override_id_valid, repo_override_option_valid, AUDIT_LOG_AUTH_SELECTOR,
+        AUDIT_LOG_AUDIT_SELECTOR, HELPER_CLEAR_VALUE, READ_AUDIT_LOG_ACTION,
+        REPO_ALLOWED_DIRS,
     };
 
     #[test]
@@ -7148,11 +7239,23 @@ mod argument_policy_tests {
         refused("lcp-admin", &["some_other_action"]);
         refused("lcp-admin", &["-rf", "/x"]);
         refused("lcp-admin", &["/usr/bin/dnf"]);
-        // `write_repo_file` exists in the helper source (STEP 3B scope C) but
-        // is deliberately NOT registered as an action yet: until it is
-        // explicitly enabled in a later step, both gates must keep it
-        // fail-closed at dispatch.
-        refused("lcp-admin", &["write_repo_file", "/etc/yum.repos.d/x.repo"]);
+        // The fixed-log read takes only the two named selectors.
+        ok("lcp-admin", &[READ_AUDIT_LOG_ACTION, AUDIT_LOG_AUTH_SELECTOR]);
+        ok("lcp-admin", &[READ_AUDIT_LOG_ACTION, AUDIT_LOG_AUDIT_SELECTOR]);
+        refused("lcp-admin", &[READ_AUDIT_LOG_ACTION]);
+        refused("lcp-admin", &[READ_AUDIT_LOG_ACTION, "/etc/shadow"]);
+        refused(
+            "lcp-admin",
+            &[READ_AUDIT_LOG_ACTION, AUDIT_LOG_AUTH_SELECTOR, "extra"],
+        );
+
+        // The two file-write actions take only validated destinations.
+        ok("lcp-admin", &["write_hosts_file"]);
+        refused("lcp-admin", &["write_hosts_file", "extra"]);
+        let repo = format!("{}/fixture.repo", REPO_ALLOWED_DIRS[0]);
+        ok("lcp-admin", &["write_repo_file", &repo]);
+        refused("lcp-admin", &["write_repo_file", "/etc/shadow"]);
+        refused("lcp-admin", &["write_repo_file"]);
     }
 
     // ── nmcli helper action dispatch validation ──
@@ -9766,5 +9869,23 @@ mod environment_content_tests {
         assert!(validate_environment_content("FOO=a\rb\n").is_err());
         assert!(validate_environment_content(&format!("FOO={}\n", "x".repeat(9000))).is_err());
         assert!(validate_environment_content(&"#\n".repeat(ENVIRONMENT_CONTENT_MAX / 2 + 1)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod hosts_content_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_the_documents_the_hosts_editor_writes() {
+        let content = "# Local hosts\n\n127.0.0.1\tlocalhost localhost.localdomain\n::1\tlocalhost\n";
+        assert!(validate_hosts_content(content).is_ok());
+    }
+
+    #[test]
+    fn refuses_control_characters_and_oversized_documents() {
+        assert!(validate_hosts_content("127.0.0.1\tlocalhost\0evil\n").is_err());
+        assert!(validate_hosts_content("127.0.0.1\tlocalhost\r\n").is_err());
+        assert!(validate_hosts_content(&"#\n".repeat(HOSTS_CONTENT_MAX / 2 + 1)).is_err());
     }
 }

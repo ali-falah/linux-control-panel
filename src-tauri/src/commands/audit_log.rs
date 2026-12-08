@@ -1,4 +1,8 @@
 use crate::utils::privilege as privileged;
+use crate::utils::root_policy::{
+    AUDIT_LOG_AUTH_SELECTOR, AUDIT_LOG_AUDIT_SELECTOR, AUTH_FALLBACK_SENTINEL,
+    READ_AUDIT_LOG_ACTION,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use crate::utils::privilege::tokio::Command;
@@ -67,23 +71,23 @@ async fn get_auth_events_inner(
         Err(_) => {}
     }
 
-    // Fall back to the traditional auth log files (needs root)
-    let script = r#"
-    if [ -r /var/log/secure ]; then
-        tail -n 20000 /var/log/secure
-    elif [ -r /var/log/auth.log ]; then
-        tail -n 20000 /var/log/auth.log
-    else
-        echo "__FALLBACK__"
-    fi
-    "#;
-
-    let output = privileged::run_privileged_script(script).await;
+    // Fall back to the traditional auth log files through the helper's one
+    // fixed-log read action: it keeps the secure/auth.log precedence, the
+    // 20000-line limit and the sentinel when neither file can be read.
+    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
+        "The administrator helper is not installed; the authentication log could not be read."
+            .to_string()
+    })?;
+    let args = vec![
+        String::from(READ_AUDIT_LOG_ACTION),
+        String::from(AUDIT_LOG_AUTH_SELECTOR),
+    ];
+    let output = privileged::run_privileged_output(helper, &args, &privileged::RootAuth::Polkit).await;
 
     match output {
         Ok(o) if o.status.success() => {
             let s = String::from_utf8_lossy(&o.stdout).to_string();
-            if s.trim() == "__FALLBACK__" || s.trim().is_empty() {
+            if s.trim() == AUTH_FALLBACK_SENTINEL || s.trim().is_empty() {
                 Ok(Vec::new())
             } else {
                 parse_auth_log_text(&s)
@@ -542,9 +546,18 @@ async fn get_command_audit_logs_inner(
     let stdout_str = if !journal_out.trim().is_empty() {
         journal_out
     } else {
-        // Fall back to the flat audit log file (needs root)
-        let script = "cat /var/log/audit/audit.log 2>/dev/null | tail -n 20000";
-        let output = privileged::run_privileged_script(script).await;
+        // Fall back to the flat audit log through the same named action; the
+        // selector fixes the path and the helper applies the 20000-line tail.
+        let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
+            "The administrator helper is not installed; the audit log could not be read."
+                .to_string()
+        })?;
+        let args = vec![
+            String::from(READ_AUDIT_LOG_ACTION),
+            String::from(AUDIT_LOG_AUDIT_SELECTOR),
+        ];
+        let output =
+            privileged::run_privileged_output(helper, &args, &privileged::RootAuth::Polkit).await;
 
         match output {
             Ok(o) if o.status.success() && !o.stdout.is_empty() => {

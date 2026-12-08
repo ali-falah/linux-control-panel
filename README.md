@@ -23,7 +23,7 @@
 - 🕒 **Split Back Button & History Dropdown (`< Back ▾ 🕒`)**: Native browser-like navigation with a unified split Back button and floating dropdown menu for recently visited pages, eliminating sidebar layout shifting.
 - 📈 **Persistent Telemetry History**: Thread-safe 60-second rolling history buffer in Rust memory (`TELEMETRY_HISTORY`) ensuring CPU, RAM, and network telemetry graphs hydrate instantly across navigation.
 - 🔐 **PolicyKit Privilege Escalation**: Seamless graphical authentication via `pkexec` with structured PolicyKit error handling — **no `sudo` required**.
-- 🛠️ **Strongly-Typed Rust Backend**: Centralized `AppError` enum using `thiserror` for clean, reliable IPC error handling.
+- 🛠️ **Modular Rust Backend**: Tauri commands organized by feature area, with string-based IPC errors surfaced through the UI's centralized error handler.
 
 ---
 

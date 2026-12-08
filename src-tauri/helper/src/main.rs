@@ -24,8 +24,12 @@ use root_policy::{
     restore_profile_sh_backup_shape, revision_sibling_shape, verify_trusted_binary,
     is_valid_account_name, nginx_config_remove_path_valid, nginx_config_path_valid,
     nginx_link_as_valid, nginx_site_unlink_path_valid, validate_nginx_config_content,
-    validate_profile_sh_content, validate_profile_sh_path, var_www_is_protected,
+    validate_profile_sh_content, validate_profile_sh_path, validate_hosts_content,
+    var_www_is_protected,
     validate_environment_content, ENVIRONMENT_CONTENT_MAX, ENVIRONMENT_PATH,
+    HOSTS_CONTENT_MAX, HOSTS_FILE, READ_AUDIT_LOG_ACTION, AUDIT_LOG_AUTH_SELECTOR,
+    AUDIT_LOG_AUDIT_SELECTOR, AUDIT_LOG_LINE_LIMIT, AUDIT_LOG_PATH, AUTH_FALLBACK_SENTINEL,
+    AUTH_LOG_PATHS,
     firewall_rich_rule_valid, firewall_port_value_valid, firewall_service_name_valid,
     firewall_zone_name_valid, firewall_interface_name_valid, FirewallRichRule,
     FirewallRichRuleAction, FirewallRichRuleElement, FirewallRichRuleFamily,
@@ -2774,19 +2778,14 @@ fn pci_reset_action(slot: &str) -> Result<(), String> {
 /// found"). Unit tests in this file assert the two lists are equal; a
 /// compile-time assertion below keeps them identical at build time too.
 ///
-/// `write_repo_file` (STEP 3B scope C) is fully implemented below — validator
-/// reuse from the shared root_policy, a descriptor-pinned write core, unit
-/// tests against fixtures — but it is deliberately **not registered yet**:
-/// registering it would activate a new root-privileged write channel for
-/// every polkit-authorised caller while the app side still cannot use it
-/// (its bash-script channel is fail-closed and stays fail-closed). Enabling
-/// is a separate, explicitly authorised step: add `"write_repo_file"` here
-/// and to `HELPER_ACTIONS` (plus a path-action branch in
-/// `check_helper_action`) in root_policy.rs, and register its app-side
-/// caller. Until then the action name is refused at dispatch, fail-closed.
+/// `write_repo_file` and `write_hosts_file` reuse the shared root_policy
+/// validators and the descriptor-pinned write core below. They replace the
+/// app's old shell-script write channel, which stays fail-closed.
 const ROOT_ACTIONS: &[&str] = &[
-    "admin_keep", "install_polkit_rule", "read_user_ssh_keys", "write_user_ssh_keys",
-    "write_profile_sh", "write_environment_file", "restore_profile_sh",
+    "admin_keep", "install_polkit_rule", "read_user_ssh_keys", READ_AUDIT_LOG_ACTION,
+    "write_user_ssh_keys",
+    "write_profile_sh", "write_environment_file", "write_hosts_file", "write_repo_file",
+    "restore_profile_sh",
     "nginx_config_install", "nginx_config_backup", "nginx_restore_backup",
     "nginx_link_site", "nginx_unlink_site", "nginx_config_remove",
     "nginx_www_fs", "nginx_www_install",
@@ -2943,6 +2942,14 @@ fn main() {
             } else {
                 Err(format!("lcp-admin: the action '{requested}' takes no further arguments."))
             }
+        } else if requested == READ_AUDIT_LOG_ACTION {
+            if args.len() == 2 {
+                read_audit_log_action(&args[1])
+            } else {
+                Err(format!(
+                    "lcp-admin: the action '{requested}' takes exactly one log selector."
+                ))
+            }
         } else if requested == "write_profile_sh" {
             if args.len() == 2 {
                 write_profile_sh_action(&args[1])
@@ -2957,6 +2964,22 @@ fn main() {
             } else {
                 Err(format!(
                     "lcp-admin: the action '{requested}' takes no arguments; the content arrives on stdin."
+                ))
+            }
+        } else if requested == "write_hosts_file" {
+            if args.len() == 1 {
+                write_hosts_file_action()
+            } else {
+                Err(format!(
+                    "lcp-admin: the action '{requested}' takes no arguments; the content arrives on stdin."
+                ))
+            }
+        } else if requested == "write_repo_file" {
+            if args.len() == 2 {
+                write_repo_file_action(&args[1])
+            } else {
+                Err(format!(
+                    "lcp-admin: the action '{requested}' takes exactly one repository file path."
                 ))
             }
         } else if requested == "restore_profile_sh" {
@@ -3842,6 +3865,141 @@ fn read_user_ssh_keys_action(username: &str) -> Result<(), String> {
         return Ok(());
     };
     print!("{content}");
+    Ok(())
+}
+
+/// Open one fixed root-owned log through no-follow descriptors for every
+/// component, so a symlink anywhere in the path cannot redirect the read to
+/// `/etc/shadow`. `None` means the file is absent or unreadable — the panel's
+/// fallback condition, not an error. A redirected or unsafe file is refused.
+fn open_fixed_log(path: &str) -> Result<Option<OwnedFd>, String> {
+    use std::path::Component;
+
+    let target = std::path::Path::new(path);
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("lcp-admin: invalid fixed log path: {path}"))?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("lcp-admin: invalid fixed log path: {path}"))?;
+
+    let parts: Vec<&str> = parent
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect();
+
+    let mut dir = open_dir_nofollow(CWD, "/", path)?;
+    for (position, part) in parts.iter().enumerate() {
+        // every component is opened no-follow through the previous descriptor,
+        // so no symlink in the path can redirect the read
+        dir = open_dir_nofollow(&dir, part, path)?;
+        let stat = stat_fd(&dir, path)?;
+        if (stat.st_mode & S_IFMT) != S_IFDIR {
+            return Err(format!(
+                "lcp-admin: '{path}' has a parent that is not a directory; refusing to read it."
+            ));
+        }
+        // the directory that actually holds the log must be privileged-owned
+        // and not group/world-writable; higher-level directories such as /tmp
+        // in fixture builds are only traversed, never trusted with the file
+        if position + 1 == parts.len()
+            && (stat.st_uid != privileged_uid() || stat.st_mode & 0o022 != 0)
+        {
+            return Err(format!(
+                "lcp-admin: '{path}' has an unsafe parent directory; refusing to read it."
+            ));
+        }
+    }
+
+    match rustix::fs::openat(
+        &dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => {
+            let stat = stat_fd(&fd, path)?;
+            if (stat.st_mode & S_IFMT) != S_IFREG || stat.st_uid != privileged_uid() {
+                return Err(format!(
+                    "lcp-admin: '{path}' is not a regular file owned by the privileged identity; \
+                     refusing to read it."
+                ));
+            }
+            Ok(Some(fd))
+        }
+        Err(err) if err == rustix::io::Errno::LOOP => Err(format!(
+            "lcp-admin: refusing to read a symbolic link at '{path}'."
+        )),
+        Err(err)
+            if err == rustix::io::Errno::NOENT
+                || err == rustix::io::Errno::ACCESS
+                || err == rustix::io::Errno::PERM =>
+        {
+            Ok(None)
+        }
+        Err(_) => Err(format!("lcp-admin: could not open '{path}'; refusing to read it.")),
+    }
+}
+
+/// Keep only the newest `AUDIT_LOG_LINE_LIMIT` lines of one log. Returns
+/// `false` when the file could not be read, so the auth fallback can try its
+/// next candidate.
+fn read_log_tail(path: &str, lines: &mut std::collections::VecDeque<String>) -> Result<bool, String> {
+    use std::io::BufRead;
+
+    let Some(fd) = open_fixed_log(path)? else {
+        return Ok(false);
+    };
+    let mut reader = std::io::BufReader::new(std::fs::File::from(fd));
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        let read = reader
+            .read_until(b'\n', &mut bytes)
+            .map_err(|_| format!("lcp-admin: could not read '{path}'."))?;
+        if read == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&bytes);
+        if lines.len() == AUDIT_LOG_LINE_LIMIT {
+            lines.pop_front();
+        }
+        lines.push_back(line.trim_end_matches(['\n', '\r']).to_string());
+    }
+    Ok(true)
+}
+
+/// The `read_audit_log <auth|audit>` action: prints the newest lines of the
+/// panel's two fixed, root-owned log families. The auth selector keeps the
+/// panel's precedence (`secure`, then `auth.log`) and prints the shared
+/// fallback sentinel when neither exists; the audit selector prints nothing
+/// when its file is missing. No path, count or command comes from argv.
+fn read_audit_log_action(selector: &str) -> Result<(), String> {
+    let (paths, auth_fallback): (Vec<&str>, bool) = match selector {
+        AUDIT_LOG_AUTH_SELECTOR => (AUTH_LOG_PATHS.to_vec(), true),
+        AUDIT_LOG_AUDIT_SELECTOR => (vec![AUDIT_LOG_PATH], false),
+        other => return Err(format!("lcp-admin: unknown log selector '{other}'.")),
+    };
+
+    let mut lines = std::collections::VecDeque::with_capacity(AUDIT_LOG_LINE_LIMIT);
+    for path in paths {
+        // the first readable auth candidate wins; an unreadable one falls
+        // through to the next, exactly as the old shell script did
+        if read_log_tail(path, &mut lines)? {
+            break;
+        }
+    }
+
+    if lines.is_empty() && auth_fallback {
+        println!("{AUTH_FALLBACK_SENTINEL}");
+    }
+    for line in lines {
+        println!("{line}");
+    }
     Ok(())
 }
 
@@ -5779,14 +5937,6 @@ fn repo_config_manager_unset_action_with(
 ///   never be switched off* (an apt `signed-by`/`Signed-By` keyring must sit
 ///   in an approved root-owned keyring directory),
 /// * the write itself runs through the descriptor-pinned core below.
-///
-/// **Dispatch status: deliberately not registered yet.** It is not in
-/// `ROOT_ACTIONS`, so `lcp-admin write_repo_file …` currently exits 2 as an
-/// unknown action — registering it means a new live root-privileged path and
-/// is a separate, explicitly authorised step (see the `ROOT_ACTIONS` note).
-// dead_code is intentional while the action is unregistered; remove this
-// attribute when the action is registered in ROOT_ACTIONS.
-#[allow(dead_code)]
 fn write_repo_file_action(path: &str) -> Result<(), String> {
     ensure_repo_file_path(path)?;
     let content = read_stdin_content(REPO_CONTENT_MAX as u64, "repository content")?;
@@ -5794,8 +5944,19 @@ fn write_repo_file_action(path: &str) -> Result<(), String> {
     install_root_owned_file(path, &content, "repository file").map(|_| ())
 }
 
+/// The `write_hosts_file` action: publishes `/etc/hosts` from stdin. The
+/// destination is a constant — no argv names a path — and the content must
+/// satisfy the same shared document policy the app checks before the
+/// privileged call. The descriptor-pinned core keeps a revision backup and
+/// publishes atomically, so the old shell-script channel is not needed.
+fn write_hosts_file_action() -> Result<(), String> {
+    let content = read_stdin_content(HOSTS_CONTENT_MAX as u64, "hosts file")?;
+    validate_hosts_content(&content)?;
+    install_root_owned_file(HOSTS_FILE, &content, "hosts file").map(|_| ())
+}
+
 /// The descriptor-pinned write core behind the root-owned config-file
-/// actions (`write_profile_sh`, and the prepared `write_repo_file`):
+/// actions (`write_profile_sh`, `write_hosts_file` and `write_repo_file`):
 /// replaces a *validated* file at `path` with `content`.
 ///
 /// * `/etc`-level parent directory is pinned: opened `O_NOFOLLOW`, and it

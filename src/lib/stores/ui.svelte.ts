@@ -16,7 +16,6 @@ export type TabId =
   | 'repo-manager'
   | 'dnf-history'
   | 'copr-browser'
-  | 'flatpak-rpm'
 
   | 'service-manager'
   | 'hosts-manager'
@@ -356,7 +355,7 @@ class UIStore {
     }
   }
 
-  setActiveTab(tab: TabId) {
+  setActiveTab(tab: TabId, recordHistory = true) {
     if (tab !== this.activeTab && !this.skipLeaveGuard) {
       const blocked = this.leaveGuards.some((guard) => {
         try {
@@ -371,7 +370,7 @@ class UIStore {
           'This page has unsaved changes that will be lost if you leave now.',
           () => {
             this.skipLeaveGuard = true;
-            this.setActiveTab(tab);
+            this.setActiveTab(tab, recordHistory);
             this.skipLeaveGuard = false;
           },
           true
@@ -380,7 +379,9 @@ class UIStore {
       }
     }
     if (tab !== this.activeTab) {
-      this.navHistory = [...this.navHistory, this.activeTab];
+      if (recordHistory) {
+        this.navHistory = [...this.navHistory, this.activeTab];
+      }
       if (tab !== 'system-dashboard') {
         const filtered = this.recentTabs.filter(t => t !== tab);
         this.recentTabs = [tab, ...filtered].slice(0, 5);
@@ -419,7 +420,7 @@ class UIStore {
     if (this.navHistory.length > 0) {
       const prev = this.navHistory[this.navHistory.length - 1];
       this.navHistory = this.navHistory.slice(0, -1);
-      this.activeTab = prev;
+      this.setActiveTab(prev, false);
     }
   }
 
@@ -429,11 +430,8 @@ class UIStore {
 
   /** Navigate to a tab and pre-select a network interface (used by IP popover deep-link). */
   setActiveTabWithInterface(tab: TabId, ifaceName: string) {
-    if (tab !== this.activeTab) {
-      this.navHistory = [...this.navHistory, this.activeTab];
-    }
     this.selectedInterface = ifaceName;
-    this.activeTab = tab;
+    this.setActiveTab(tab);
   }
 
   clearSelectedInterface() {

@@ -26,7 +26,7 @@ pub use crate::utils::root_policy::{
     ensure_arguments_for_program, ensure_no_shell_escape, ensure_program_allowed,
     ensure_repo_file_content, ensure_repo_file_path, ensure_safe_arguments, ensure_safe_operand,
     resolve_root_program, verify_trusted_binary, validate_profile_sh_content,
-    validate_profile_sh_path, ALLOWED_ROOT_PROGRAMS,
+    validate_profile_sh_path, ALLOWED_ROOT_PROGRAMS, ENVIRONMENT_PATH, HOSTS_FILE,
 };
 
 use crate::commands::admin::AdminModeState;
@@ -547,45 +547,6 @@ pub fn is_auth_failure(stderr: &str, stdout: &str) -> bool {
         || combined.contains("cancelled")
 }
 
-fn allowed_root_config_path(path: &std::path::Path) -> bool {
-    use std::path::Component;
-    if !path.is_absolute() || path.components().any(|part| matches!(part, Component::ParentDir | Component::CurDir)) {
-        return false;
-    }
-
-    let value = path.to_string_lossy();
-    let fixed = [
-        "/etc/hosts", "/etc/environment",
-        "/etc/apt/sources.list",
-        "/etc/profile", "/etc/bash.bashrc", "/etc/nginx/nginx.conf",
-    ];
-    if fixed.contains(&value.as_ref()) {
-        return true;
-    }
-
-    let allowed_file = |prefix: &str, extensions: &[&str]| {
-        value.starts_with(prefix)
-            && path.parent() == Some(std::path::Path::new(prefix.trim_end_matches('/')))
-            && path.file_name().is_some_and(|name| {
-                let name = name.to_string_lossy();
-                !name.is_empty() && !name.starts_with('.') && extensions.iter().any(|ext| name.ends_with(ext))
-            })
-    };
-
-    allowed_file("/etc/profile.d/", &[".sh"])
-        || allowed_file("/etc/yum.repos.d/", &[".repo"])
-        || allowed_file("/etc/apt/sources.list.d/", &[".list", ".sources"])
-        || (value.starts_with("/etc/nginx/conf.d/") && (value.ends_with(".conf") || value.ends_with(".conf.tmp_nginx_test")))
-        || (value.starts_with("/etc/nginx/sites-available/") && path.parent() == Some(std::path::Path::new("/etc/nginx/sites-available")))
-        || (value.starts_with("/etc/nginx/sites-enabled/") && path.parent() == Some(std::path::Path::new("/etc/nginx/sites-enabled")))
-        || (path.strip_prefix("/etc/systemd/system").ok().is_some_and(|relative| {
-            let mut parts = relative.components();
-            matches!(parts.next(), Some(Component::Normal(unit_dir)) if unit_dir.to_string_lossy().ends_with(".d"))
-                && matches!(parts.next(), Some(Component::Normal(file)) if file == "override.conf")
-                && parts.next().is_none()
-        }))
-}
-
 // A wrapper that mimics std::process::Command and tokio::process::Command
 pub struct Command {
     program: String,
@@ -848,64 +809,48 @@ pub mod tokio {
     }
 }
 
-/// Write file contents to a root-owned path safely via base64 decoding.
-/// Automatically creates a timestamped backup (.bak.<timestamp>) and (.bak) before overwriting.
+/// The validating named action that owns one root config destination.
+///
+/// There is no generic root-write channel: every path has to be one of the
+/// destinations a named helper action validates (with the shared validators
+/// from `root_policy`), and the helper re-checks both path and content before
+/// its descriptor-pinned write core publishes the file.
+fn root_write_action(path: &str) -> Result<Vec<String>, String> {
+    if path == HOSTS_FILE {
+        return Ok(vec![String::from("write_hosts_file")]);
+    }
+    if path == ENVIRONMENT_PATH {
+        return Ok(vec![String::from("write_environment_file")]);
+    }
+    if validate_profile_sh_path(path).is_ok() {
+        return Ok(vec![String::from("write_profile_sh"), path.to_string()]);
+    }
+    if ensure_repo_file_path(path).is_ok() {
+        return Ok(vec![String::from("write_repo_file"), path.to_string()]);
+    }
+    Err(format!("Blocked write to unsupported privileged path: {path}"))
+}
+
+/// Write file contents to a root-owned path through its validating named
+/// helper action. The helper keeps a revision backup and atomically replaces
+/// the file from a descriptor-pinned temporary sibling, so a failed write
+/// cannot truncate it. Content travels on stdin — never in a command string.
 pub async fn write_file_as_root(path: &str, content: &str) -> Result<(), String> {
-    let target = std::path::Path::new(path);
-    if !allowed_root_config_path(target) {
-        return Err(format!("Blocked write to unsupported privileged path: {path}"));
-    }
-    if target.symlink_metadata().is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        return Err(format!("Blocked write through a symbolic link: {path}"));
-    }
-    let mut component_path = std::path::PathBuf::new();
-    for component in target.components() {
-        component_path.push(component.as_os_str());
-        if component_path.symlink_metadata().is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-            return Err(format!("Blocked privileged path containing a symbolic link: {path}"));
-        }
-    }
-    if let Some(parent) = target.parent() {
-        let canonical_parent = parent.canonicalize().map_err(|e| format!("Cannot validate privileged path {path}: {e}"))?;
-        if !canonical_parent.starts_with("/etc") {
-            return Err(format!("Blocked privileged path outside /etc: {path}"));
-        }
-    }
-    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-    let encoded = BASE64.encode(content.as_bytes());
-    
-    // Back up first, then atomically replace the file so a failed write cannot truncate it.
-    // The path is passed as a positional parameter, the content is base64
-    // encoded — nothing the user controls is ever part of the script itself.
-    let script = String::from(
-        r#"set -e
-target="$1"
-if [ -f "$target" ]; then
-    TS=$(date +%Y%m%d_%H%M%S)
-    cp -p "$target" "$target.bak."$TS
-    cp -p "$target" "$target.bak"
-fi
-tmp=$(mktemp "$target.tmp.XXXXXX")
-trap 'rm -f "$tmp"' EXIT
-echo -n "$2" | base64 -d > "$tmp"
-if [ -e "$target" ]; then
-    chown --reference="$target" "$tmp"
-    chmod --reference="$target" "$tmp"
-fi
-mv -f "$tmp" "$target"
-trap - EXIT"#,
-    );
-    
-    let output = run_privileged_script_with_args(&script, &[path.to_string(), encoded.clone()])
-        .await
-        .map_err(|e| format!("Failed to execute root write: {e}"))?;
+    let args = root_write_action(path)?;
+    // Fail closed before resolving the helper: no prompt while admin mode is
+    // off, and the old fixed-script channel stays unreachable.
+    ensure_admin_mode("/usr/bin/lcp-admin", &args)?;
+
+    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
+        "The administrator helper is not installed; the file was not written.".to_string()
+    })?;
+    let output = run_privileged_with_stdin(helper, &args, &RootAuth::Polkit, content).await?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr).to_string();
         let out = String::from_utf8_lossy(&output.stdout).to_string();
         let combined = if err.is_empty() { out } else { err };
         return Err(format!("Failed to write {path}: {combined}"));
     }
-    
     Ok(())
 }
 
@@ -1319,8 +1264,16 @@ mod tests {
     }
 
     #[test]
-    fn the_fixed_script_channel_is_unreachable() {
+    fn the_fixed_script_channel_is_unreachable_and_root_writes_use_named_actions() {
+        let _state = cache_admin_state_for_test(AdminModeState {
+            on: false,
+            expires_at: None,
+            error: None,
+        });
         let before = SPAWN_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst);
+
+        // The shell-script channel stays fail-closed — a root write can no
+        // longer reach it through `write_file_as_root`.
         let error = block_on(run_privileged_script_with_args("set -e", &[]))
             .expect_err("the shell-script channel must be refused");
         let message = error.to_string();
@@ -1328,10 +1281,31 @@ mod tests {
             message.contains("temporarily disabled") || message.contains("Refused"),
             "the shell channel must be refused by policy: {message}"
         );
+
+        // The file writer now selects a validated named helper action for
+        // every destination it supports, and refuses any other path.
+        assert_eq!(
+            root_write_action(HOSTS_FILE).unwrap(),
+            vec![String::from("write_hosts_file")]
+        );
+        assert_eq!(
+            root_write_action(ENVIRONMENT_PATH).unwrap(),
+            vec![String::from("write_environment_file")]
+        );
+        let error = root_write_action("/etc/shadow").unwrap_err();
+        assert!(
+            error.contains("Blocked write to unsupported privileged path"),
+            "{error}"
+        );
+
+        // With admin mode off the new route is gated before anything spawns.
+        let error = block_on(write_file_as_root(HOSTS_FILE, "127.0.0.1 localhost\n"))
+            .expect_err("a gated root write must be refused");
+        assert_eq!(error, ADMIN_MODE_OFF_MESSAGE);
         assert_eq!(
             SPAWN_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst),
             before,
-            "the refused shell-script channel must not spawn"
+            "neither the shell channel nor the named-action route may spawn"
         );
     }
 
