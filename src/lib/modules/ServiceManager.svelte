@@ -325,17 +325,21 @@
   let loadingBlame = $state(false);
   let blameViewMode = $state<'blame' | 'critical-chain'>('blame');
   let blameFilter = $state<'all' | 'services' | 'slow' | 'critical'>('all');
+  let blameHideDevices = $state(false);
   const blameFilters = [
     { id: 'all', label: 'All' },
-    { id: 'services', label: 'Services' },
-    { id: 'slow', label: 'Slow >2s' },
-    { id: 'critical', label: 'Critical >5s' },
+    { id: 'services', label: '.service units' },
+    { id: 'slow', label: 'Slow ≥2s' },
+    { id: 'critical', label: 'Slowest ≥5s' },
   ] as const;
+  const visibleBlameEntries = $derived(
+    blameHideDevices ? blameEntries.filter(b => b.unit_type !== 'device') : blameEntries
+  );
   const blameFilterCounts = $derived({
-    all: blameEntries.length,
-    services: blameEntries.filter(b => b.is_service).length,
-    slow: blameEntries.filter(b => b.time_ms >= 2000).length,
-    critical: blameEntries.filter(b => b.time_ms >= 5000).length,
+    all: visibleBlameEntries.length,
+    services: visibleBlameEntries.filter(b => b.is_service).length,
+    slow: visibleBlameEntries.filter(b => b.time_ms >= 2000).length,
+    critical: visibleBlameEntries.filter(b => b.time_ms >= 5000).length,
   });
   let blameSearch = $state('');
 
@@ -346,7 +350,7 @@
   let bootLogsContent = $state('');
 
   const filteredBlame = $derived.by(() => {
-    let list = blameEntries;
+    let list = visibleBlameEntries;
     if (blameFilter === 'services') {
       list = list.filter(b => b.is_service);
     } else if (blameFilter === 'slow') {
@@ -392,6 +396,7 @@
   $effect(() => {
     blameSearch;
     blameFilter;
+    blameHideDevices;
     blamePage = 1;
   });
   $effect(() => {
@@ -1056,6 +1061,14 @@
             bind:value={blameFilter}
             label="Filter boot units"
           />
+          <button
+            class="pill-btn {blameHideDevices ? 'active' : ''}"
+            aria-pressed={blameHideDevices}
+            onclick={() => blameHideDevices = !blameHideDevices}
+            title="Hide device units from the ranked boot list"
+          >
+            Hide devices
+          </button>
         {/if}
       </div>
 
@@ -1454,33 +1467,37 @@
       {#if bootTimes}
         <div class="boot-kpi-grid">
           <KpiCard
+            class="boot-kpi"
             icon={Timer}
             value={bootTimes.total_str || '—'}
-            label="Total Boot Time"
-            subtext={bootTimes.target_reached_str || 'Firmware to desktop target'}
+            label="Total Boot"
+            subtext="Firmware → desktop"
             title={`Total Boot Time: ${bootTimes.total_str || '—'} — ${bootTimes.target_reached_str || 'Firmware to desktop target reached'}`}
             statusText="Complete"
             statusType="success"
           />
           <KpiCard
+            class="boot-kpi"
             icon={Cpu}
             value={bootTimes.firmware_str || '—'}
-            label="Firmware / UEFI"
-            subtext="Hardware POST & EFI init"
+            label="Firmware"
+            subtext="POST & EFI init"
             title={`Firmware / UEFI Time: ${bootTimes.firmware_str || '—'} — Hardware POST, EFI setup, and motherboard ACPI initialization`}
             iconBg="rgba(0, 218, 243, 0.12)"
             iconColor="var(--color-accent)"
           />
           <KpiCard
+            class="boot-kpi"
             icon={Layers}
             value={bootTimes.loader_str || '—'}
-            label="Loader / GRUB"
-            subtext="Bootloader & kernel handoff"
+            label="Loader"
+            subtext="Bootloader handoff"
             title={`Loader / GRUB Time: ${bootTimes.loader_str || '—'} — Bootloader menu selection, kernel decompression & handoff`}
             iconBg="rgba(245, 158, 11, 0.12)"
             iconColor="var(--color-warning)"
           />
           <KpiCard
+            class="boot-kpi"
             icon={HardDrive}
             value={bootTimes.kernel_str || '—'}
             label="Kernel & Initrd"
@@ -1490,10 +1507,11 @@
             iconColor="var(--color-success)"
           />
           <KpiCard
+            class="boot-kpi"
             icon={Rocket}
             value={bootTimes.userspace_str || '—'}
-            label="Userspace Services"
-            subtext="Systemd daemons & login"
+            label="Userspace"
+            subtext="systemd & login"
             title={`Userspace Services Time: ${bootTimes.userspace_str || '—'} — Systemd units, background services, graphical desktop & login manager`}
             iconBg="rgba(239, 68, 68, 0.12)"
             iconColor="var(--color-danger)"
@@ -1562,12 +1580,12 @@
                         </code>
                       </td>
                       <td>
-                        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                          <span style="font-family:var(--font-mono); font-weight:600; font-size:12.5px; color:var(--color-text-primary);">{entry.name}</span>
+                        <div class="blame-unit-cell">
+                          <span class="blame-unit-name" title={entry.name} style="font-family:var(--font-mono); font-weight:600; font-size:12.5px; color:var(--color-text-primary);">{entry.name}</span>
                           <span class="badge badge-muted" style="font-size:9.5px; text-transform:uppercase;">{entry.unit_type}</span>
-                          {#if entry.is_protected}
-                            <span 
-                              class="badge badge-warning" 
+                          {#if entry.is_service && entry.is_protected}
+                            <span
+                              class="badge badge-warning"
                               style="font-size:9.5px; display:inline-flex; align-items:center; gap:3px;"
                               title={entry.protection_reason || 'Protected core system component'}
                             >
@@ -1578,11 +1596,11 @@
                       </td>
                       <td style="text-align:center;">
                         {#if entry.time_ms >= 5000}
-                          <span class="badge badge-error">CRITICAL</span>
+                          <span class="badge badge-error" title="Boot latency ≥5s (systemd-analyze blame) — not a health or importance rating">Slowest ≥5s</span>
                         {:else if entry.time_ms >= 2000}
-                          <span class="badge badge-warning">SLOW</span>
+                          <span class="badge badge-warning" title="Boot latency 2–5s (systemd-analyze blame)">Slow 2–5s</span>
                         {:else}
-                          <span class="badge badge-success">FAST</span>
+                          <span class="badge badge-success" title="Boot latency under 2s (systemd-analyze blame)">Under 2s</span>
                         {/if}
                       </td>
                       <td style="text-align:right;">
@@ -2045,7 +2063,34 @@
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
     gap: 10px;
     margin-bottom: 2px;
-  }.scope-toggle-btn:focus-visible, .header-tab-btn:focus-visible,
+  }
+  :global(.boot-kpi .kpi-label-row) {
+    flex-wrap: wrap;
+    white-space: normal;
+    overflow: visible;
+  }
+  :global(.boot-kpi .kpi-label), :global(.boot-kpi .kpi-subtext) {
+    white-space: normal;
+    text-overflow: clip;
+    line-height: 1.25;
+  }
+  .blame-unit-cell {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .blame-unit-name {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .blame-unit-cell > span:not(.blame-unit-name) {
+    flex-shrink: 0;
+  }
+  .scope-toggle-btn:focus-visible, .header-tab-btn:focus-visible,
   .trigger-btn:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;

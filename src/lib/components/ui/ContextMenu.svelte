@@ -12,6 +12,7 @@
     divider?: boolean;
     color?: string;
     shortcut?: string;
+    title?: string;
   }
 
   let {
@@ -228,6 +229,7 @@
               class="context-menu-item"
               class:text-danger={item.danger}
               disabled={item.disabled}
+              title={item.title}
               onclick={() => handleItemClick(item)}
               role="menuitem"
             >
