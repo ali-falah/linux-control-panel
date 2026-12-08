@@ -28,7 +28,9 @@
   import ServiceDrawer from './service-manager/ServiceDrawer.svelte';
   import type { AutostartEntry, ServiceAction, ServiceUnit } from './service-manager/types';
   import { loadRecoveryWarning, persistRecoveryWarning, reduceRecoveryWarning } from '../utils/serviceRecovery';
-  import { bootEnableState } from '../utils/serviceUnits';
+  import {
+    bootEnableState, bulkActionConfirmation, selectableUnitNames, SERVICE_ACTION_LABELS
+  } from '../utils/serviceUnits';
 
   let recoveryWarning = $state<string | null>(
     typeof localStorage !== 'undefined' ? loadRecoveryWarning(localStorage) : null
@@ -126,6 +128,15 @@
   let panelOpen = $state(false);
   let actionInProgress = $state<string | null>(null);
   let bulkInProgress = $state(false);
+  let bulkCancelled = $state(false);
+  let bulkProgress = $state<{ action: ServiceAction | null; done: number; total: number }>({ action: null, done: 0, total: 0 });
+  let bulkResult = $state<{
+    action: ServiceAction;
+    succeeded: string[];
+    failed: Array<{ name: string; error: string }>;
+    remaining: string[];
+    cancelled: boolean;
+  } | null>(null);
   let selectedUnitNames = $state<Set<string>>(new Set());
 
   // Context Menu State for Services
@@ -414,6 +425,11 @@
   });
   const totalPages = $derived(Math.ceil(sortedUnits.length / itemsPerPage) || 1);
   const paginatedUnits = $derived(sortedUnits.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage));
+  const selectablePageNames = $derived(selectableUnitNames(paginatedUnits));
+  const allPageSelected = $derived(
+    selectablePageNames.length > 0 && selectablePageNames.every(name => selectedUnitNames.has(name))
+  );
+  const selectedActionableNames = $derived(selectablePageNames.filter(name => selectedUnitNames.has(name)));
 
   function sortServices(key: 'name' | 'state' | 'file') {
     if (serviceSortKey === key) {
@@ -469,20 +485,9 @@
     }
   }
 
-  const ACTION_CONFIRM_LABELS: Record<string, string> = {
-    start: 'Start',
-    stop: 'Stop',
-    restart: 'Restart',
-    enable: 'Enable',
-    disable: 'Disable',
-    mask: 'Mask',
-    unmask: 'Unmask',
-    reload: 'Reload',
-  };
-
   function confirmDoAction(unit: ServiceUnit, action: ServiceAction) {
     if (!userScope && (action === 'stop' || action === 'restart' || action === 'mask' || action === 'disable')) {
-      const label = ACTION_CONFIRM_LABELS[action] ?? action;
+      const label = SERVICE_ACTION_LABELS[action];
       const warning = unit.is_protected
         ? `\n\nWARNING: ${unit.name} is a protected ${unit.protection_level === 'critical' ? 'core' : 'infrastructure'} system service. This action can cause instability or loss of functionality.`
         : '';
@@ -585,6 +590,7 @@
   function openDependencies(unit: ServiceUnit) { openPanel(unit, 'dependencies'); }
 
   function toggleUnitSelection(name: string) {
+    if (bulkInProgress || !selectablePageNames.includes(name)) return;
     if (selectedUnitNames.has(name)) {
       selectedUnitNames.delete(name);
     } else {
@@ -594,59 +600,66 @@
   }
 
   function toggleSelectAllUnits() {
-    if (selectedUnitNames.size === paginatedUnits.length) {
-      selectedUnitNames = new Set();
-    } else {
-      selectedUnitNames = new Set(paginatedUnits.map(u => u.name));
-    }
+    if (bulkInProgress || selectablePageNames.length === 0) return;
+    selectedUnitNames = allPageSelected ? new Set() : new Set(selectablePageNames);
   }
 
-  async function executeBulkServiceAction(action: ServiceAction) {
-    if (selectedUnitNames.size === 0) return;
-    const names = Array.from(selectedUnitNames);
-    const count = names.length;
-    const protectedCount = units.filter(u => selectedUnitNames.has(u.name) && u.is_protected).length;
-
-    if (action === 'stop' || action === 'mask' || (action === 'restart' && !userScope)) {
-      let warning = `Are you sure you want to ${action} ${count} selected systemd service${count > 1 ? 's' : ''}?\n\n${names.map(n => `• ${n}`).join('\n')}`;
-      if (protectedCount > 0) {
-        warning += `\n\n⚠️ CAUTION: ${protectedCount} of the selected units are protected core services. Modifying them may affect system stability.`;
-      }
-      uiStore.confirm(
-        `Confirm Bulk ${action.toUpperCase()} Services`,
-        warning,
-        () => doExecuteBulkServiceAction(action),
-        true
-      );
-    } else {
-      await doExecuteBulkServiceAction(action);
-    }
+  function executeBulkServiceAction(action: ServiceAction) {
+    if (bulkInProgress || actionInProgress || selectedActionableNames.length === 0) return;
+    // Snapshot the exact units shown in the confirmation so the dialog and the
+    // executed set can never drift apart.
+    const names = [...selectedActionableNames];
+    const confirmation = bulkActionConfirmation(action, names, userScope);
+    uiStore.confirm(
+      confirmation.title,
+      confirmation.message,
+      () => doExecuteBulkServiceAction(action, names),
+      confirmation.danger
+    );
   }
 
-  async function doExecuteBulkServiceAction(action: ServiceAction) {
-    const names = Array.from(selectedUnitNames);
+  function cancelBulkAction() {
+    if (!bulkInProgress || bulkCancelled) return;
+    bulkCancelled = true;
+  }
+
+  async function doExecuteBulkServiceAction(action: ServiceAction, names: string[]) {
+    if (bulkInProgress) return;
     const count = names.length;
-    const failures: string[] = [];
+    if (count === 0) return;
+    const succeeded: string[] = [];
+    const failed: Array<{ name: string; error: string }> = [];
+    bulkResult = null;
+    bulkCancelled = false;
+    bulkProgress = { action, done: 0, total: count };
     bulkInProgress = true;
     actionInProgress = 'bulk';
     uiStore.addToast(`Executing ${action} on ${count} services…`, 'info');
     try {
-      for (const name of names) {
+      for (let i = 0; i < names.length; i++) {
+        if (bulkCancelled) break;
+        const name = names[i];
         try {
           await invoke('unit_action', { name, action, userMode: userScope });
+          succeeded.push(name);
         } catch (e) {
-          failures.push(`${name}: ${e}`);
+          failed.push({ name, error: String(e) });
         }
+        bulkProgress = { action, done: i + 1, total: count };
       }
-      const successCount = count - failures.length;
-      const detail = failures.slice(0, 3).join('; ');
-      const more = failures.length > 3 ? ` (+${failures.length - 3} more)` : '';
-      const message = failures.length === 0
-        ? `Completed ${action}: ${successCount}/${count} succeeded`
-        : `Completed ${action}: ${successCount}/${count} succeeded; failed: ${detail}${more}`;
-      uiStore.addToast(message, failures.length === 0 ? 'success' : 'warning');
-      selectedUnitNames = new Set();
+
+      const remaining = names.slice(succeeded.length + failed.length);
+      const retryNames = [...failed.map(entry => entry.name), ...remaining];
+      bulkResult = { action, succeeded, failed, remaining, cancelled: bulkCancelled };
+      const parts = [`${SERVICE_ACTION_LABELS[action]}: ${succeeded.length}/${count} succeeded`];
+      if (failed.length) parts.push(`${failed.length} failed`);
+      if (remaining.length) parts.push(`${remaining.length} not attempted`);
+      if (bulkCancelled) parts.push('cancelled — completed actions cannot be undone');
+      uiStore.addToast(parts.join(', '), retryNames.length === 0 ? 'success' : 'warning');
+
+      // load() clears selection; restore only what still needs a retry.
       await load();
+      selectedUnitNames = new Set(retryNames);
     } finally {
       actionInProgress = null;
       bulkInProgress = false;
@@ -967,6 +980,7 @@
         count={filteredUnits.length} 
         total={units.length} 
         placeholder="Filter services by name or description…" 
+        ariaLabel="Filter services"
         style="min-width:260px; max-width:380px; margin:0;" 
       />
 
@@ -999,6 +1013,7 @@
         count={filteredAutostart.length} 
         total={autostartEntries.length} 
         placeholder="Filter autostart entries…" 
+        ariaLabel="Filter autostart entries"
         style="min-width:260px; max-width:380px; margin:0;" 
       />
       <div class="header-spacer"></div>
@@ -1052,6 +1067,7 @@
           count={filteredBlame.length} 
           total={blameEntries.length} 
           placeholder="Filter boot units…" 
+          ariaLabel="Filter boot units"
           style="min-width:240px; max-width:340px; margin:0;" 
         />
       {/if}
@@ -1060,6 +1076,62 @@
   {/if}
 
   {#if mainTab === 'services'}
+    {#if selectedActionableNames.length > 0}
+      <BulkActionBar
+        selectedCount={selectedActionableNames.length}
+        itemLabel="services"
+        clearDisabled={bulkInProgress || uiStore.confirmDialog.isOpen}
+        onclear={() => { selectedUnitNames = new Set(); }}
+      >
+        <span class="badge badge-info" title="Selection is limited to services on the current page">Current page only</span>
+        {#if bulkInProgress}
+          <span class="badge badge-warning" role="status" aria-live="polite">
+            {bulkProgress.action}: {bulkProgress.done}/{bulkProgress.total}
+          </span>
+          <Button
+            variant="outline"
+            size="xs"
+            class="btn-bulk-action btn-bulk-outline"
+            onclick={cancelBulkAction}
+            disabled={bulkCancelled}
+            title="Stop scheduling further units; completed actions cannot be undone"
+          >
+            {bulkCancelled ? 'Cancelling…' : 'Cancel'}
+          </Button>
+        {:else}
+          <Button variant="outline" size="xs" class="btn-bulk-action btn-bulk-outline" onclick={() => executeBulkServiceAction('start')} disabled={!!actionInProgress} title="Start selected services"><Play size={12} /> Start</Button>
+          <Button class="btn-bulk-action btn-bulk-danger" size="xs" onclick={() => executeBulkServiceAction('stop')} disabled={!!actionInProgress} title="Stop selected services"><Square size={12} /> Stop</Button>
+          <Button variant="outline" size="xs" class={"btn-bulk-action " + (userScope ? 'btn-bulk-outline' : 'btn-bulk-danger')} onclick={() => executeBulkServiceAction('restart')} disabled={!!actionInProgress} title="Restart selected services"><RotateCcw size={12} /> Restart</Button>
+          <Button variant="outline" size="xs" class="btn-bulk-action btn-bulk-outline" onclick={() => executeBulkServiceAction('enable')} disabled={!!actionInProgress} title="Enable selected services at boot"><ShieldCheck size={12} /> Enable</Button>
+          <Button variant="outline" size="xs" class="btn-bulk-action btn-bulk-outline" onclick={() => executeBulkServiceAction('disable')} disabled={!!actionInProgress} title="Disable selected services at boot"><ShieldBan size={12} /> Disable</Button>
+          <Button class="btn-bulk-action btn-bulk-danger" size="xs" onclick={() => executeBulkServiceAction('mask')} disabled={!!actionInProgress} title="Mask selected services"><Lock size={12} /> Mask</Button>
+          <Button variant="outline" size="xs" class="btn-bulk-action btn-bulk-outline" onclick={() => executeBulkServiceAction('unmask')} disabled={!!actionInProgress} title="Unmask selected services"><Unlock size={12} /> Unmask</Button>
+        {/if}
+      </BulkActionBar>
+    {/if}
+
+    {#if bulkResult}
+      <div class="bulk-result" role="status" aria-live="polite">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span class="badge {(bulkResult.failed.length === 0 && bulkResult.remaining.length === 0) ? 'badge-success' : 'badge-warning'}">
+            {SERVICE_ACTION_LABELS[bulkResult.action]}: {bulkResult.succeeded.length} succeeded · {bulkResult.failed.length} failed{bulkResult.remaining.length ? ` · ${bulkResult.remaining.length} not attempted` : ''}{bulkResult.cancelled ? ' · cancelled' : ''}
+          </span>
+          <Button variant="ghost" size="xs" onclick={() => bulkResult = null} title="Dismiss bulk action result">Dismiss</Button>
+        </div>
+        <div class="bulk-result-lists">
+          {#if bulkResult.succeeded.length}
+            <div><span class="badge badge-success">Succeeded</span> <span class="bulk-result-names">{bulkResult.succeeded.join(', ')}</span></div>
+          {/if}
+          {#if bulkResult.failed.length}
+            <div><span class="badge badge-error">Failed</span> <span class="bulk-result-names">{bulkResult.failed.map(entry => `${entry.name} (${entry.error})`).join(', ')}</span></div>
+          {/if}
+          {#if bulkResult.remaining.length}
+            <div><span class="badge badge-muted">Not attempted</span> <span class="bulk-result-names">{bulkResult.remaining.join(', ')}</span></div>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
     <!-- Side panel: Logs, Editor, or Dependencies -->
     <ServiceDrawer
       bind:open={panelOpen}
@@ -1116,9 +1188,11 @@
                 <input
                   type="checkbox"
                   class="form-checkbox"
-                  aria-label="Select all services on this page"
-                  checked={paginatedUnits.length > 0 && selectedUnitNames.size === paginatedUnits.length}
+                  aria-label="Select all selectable services on this page"
+                  checked={allPageSelected}
+                  disabled={selectablePageNames.length === 0 || bulkInProgress}
                   onclick={toggleSelectAllUnits}
+                  title={selectablePageNames.length === 0 ? 'All services on this page are protected' : 'Selects only services on this page that are not protected'}
                 />
               </th>
               <th aria-sort={ariaSort('name', serviceSortKey, serviceSortAsc)}>
@@ -1146,8 +1220,11 @@
                   <input
                     type="checkbox"
                     class="form-checkbox"
+                    aria-label="Select {unit.name}"
                     checked={selectedUnitNames.has(unit.name)}
+                    disabled={unit.is_protected || bulkInProgress}
                     onchange={() => toggleUnitSelection(unit.name)}
+                    title={unit.is_protected ? 'Protected system service: cannot be selected for bulk actions' : ''}
                   />
                 </td>
                 <td style="min-width:240px">
@@ -1995,6 +2072,37 @@
     color: var(--color-accent);
     cursor: pointer;
     font: inherit;
+  }
+
+  /* ── Bulk selection feedback ─────────────────────────────────────────────── */
+  :global(.floating-bulk-bar) {
+    flex-wrap: wrap;
+    justify-content: center;
+    border-radius: 16px;
+  }
+  .bulk-result {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: var(--color-bg-card);
+    flex-shrink: 0;
+  }
+  .bulk-result-lists {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 120px;
+    overflow: auto;
+    font-size: 11px;
+  }
+  .bulk-result-names {
+    font-family: var(--font-mono);
+    color: var(--color-text-secondary);
+    word-break: break-word;
   }
 
 </style>

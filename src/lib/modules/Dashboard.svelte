@@ -299,10 +299,9 @@
       if (failures.length === 0) {
         uiStore.addToast(`${verb} ${succeeded}/${targets.length} services${skippedNote}`, 'success');
       } else {
-        const detail = failures.slice(0, 3).join('; ');
-        const more = failures.length > 3 ? ` (+${failures.length - 3} more)` : '';
+        const detail = failures.join('; ');
         uiStore.addToast(
-          `${verb} ${succeeded}/${targets.length}; failed: ${detail}${more}${skippedNote}`,
+          `${verb} ${succeeded}/${targets.length}; failed: ${detail}${skippedNote}`,
           'warning'
         );
       }
@@ -313,19 +312,24 @@
     }
   }
 
-  function confirmStopAllServices() {
-    const running = displayServices.filter(
-      svc => svc.status === 'active' && !isCriticalService(svc.name)
+  function confirmAllServicesAction(action: 'start' | 'stop') {
+    const targets = displayServices.filter(svc =>
+      action === 'start'
+        ? svc.status !== 'active'
+        : svc.status === 'active' && !isCriticalService(svc.name)
     );
-    if (running.length === 0) {
-      uiStore.addToast('No running services to stop', 'info');
+    if (targets.length === 0) {
+      uiStore.addToast(action === 'stop' ? 'No running services to stop' : 'No services to start', 'info');
       return;
     }
+    const message = action === 'stop'
+      ? `Stop ${targets.length} running pinned service${targets.length === 1 ? '' : 's'}? Critical core services are skipped.`
+      : `Start ${targets.length} pinned service${targets.length === 1 ? '' : 's'}?`;
     uiStore.confirm(
-      'Stop All Services',
-      `Stop ${running.length} running pinned service${running.length === 1 ? '' : 's'}? Critical core services are skipped.`,
-      () => doAllServicesAction('stop'),
-      true
+      action === 'stop' ? 'Stop All Services' : 'Start All Services',
+      message,
+      () => doAllServicesAction(action),
+      action === 'stop'
     );
   }
 
@@ -1953,7 +1957,7 @@
               <Button
                 variant="ghost"
                 size="sm"
-                onclick={() => doAllServicesAction('start')}
+                onclick={() => confirmAllServicesAction('start')}
                 disabled={!!serviceActionRunning}
                 title="Start all pinned services"
               >
@@ -1963,7 +1967,7 @@
               <Button
                 variant="ghost"
                 size="sm"
-                onclick={confirmStopAllServices}
+                onclick={() => confirmAllServicesAction('stop')}
                 disabled={!!serviceActionRunning}
                 title="Stop all running pinned services"
               >

@@ -7,6 +7,7 @@
     selectedCount: number;
     itemLabel?: string;
     onclear: () => void;
+    clearDisabled?: boolean;
     children?: Snippet;
   }
 
@@ -14,11 +15,12 @@
     selectedCount = 0,
     itemLabel = 'items',
     onclear,
+    clearDisabled = false,
     children
   }: Props = $props();
 
   function handleKeydown(e: KeyboardEvent) {
-    if (selectedCount > 0 && e.key === 'Escape') {
+    if (selectedCount > 0 && !clearDisabled && e.key === 'Escape') {
       onclear();
     }
   }
@@ -45,7 +47,8 @@
         type="button" 
         class="btn-clear-selection" 
         onclick={onclear}
-        title="Deselect all (Esc)"
+        disabled={clearDisabled}
+        title={clearDisabled ? 'Deselect is unavailable while a bulk action is running or a confirmation is open' : 'Deselect all (Esc)'}
       >
         <X size={13} />
         <span>Deselect</span>
@@ -144,6 +147,11 @@
     background: rgba(255, 255, 255, 0.15);
     color: #ffffff;
     border-color: rgba(255, 255, 255, 0.25);
+  }
+
+  .btn-clear-selection:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
   .bulk-divider {
