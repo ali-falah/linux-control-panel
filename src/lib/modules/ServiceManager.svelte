@@ -920,7 +920,7 @@
 {/snippet}
 
 <div class="module-page">
-  <PageHeader title="Service Manager" subtitle="Browse, control, and inspect systemd service units" icon={Settings}>
+  <PageHeader title="Service Manager" subtitle="Browse, control, and inspect systemd service units">
     <div class="service-header-actions">
       <div class="header-tab-bar">
         <button class="header-tab-btn" class:active={mainTab === 'services'} onclick={() => mainTab = 'services'}>

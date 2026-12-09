@@ -555,7 +555,7 @@
   <PageHeader
     title="Shell Environment"
     subtitle="Exports, PATH and startup files for your login shell"
-    icon={Terminal}
+   
   >
     <TabGroup
       size="sm"

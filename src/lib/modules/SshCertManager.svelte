@@ -891,7 +891,7 @@
 <svelte:window onkeydown={handleGlobalKeydown} />
 
 <div class="module-page ssh-vault-page">
-  <PageHeader title="SSH &amp; SSL Vault" icon={Lock}>
+  <PageHeader title="SSH &amp; SSL Vault">
     <div class="header-actions">
       {#if expiringCertsCount > 0}
         <span class="vault-status-pill warning" title="Certificates expiring within 30 days or already expired">

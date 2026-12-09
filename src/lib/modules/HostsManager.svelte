@@ -469,7 +469,7 @@
   <PageHeader
     title="Hosts Manager"
     subtitle="Edit /etc/hosts — changes are validated, previewed, and written with polkit authentication"
-    icon={Globe}
+   
   >
     <button class="header-refresh-btn" onclick={confirmReload} disabled={loading}>
       <RefreshCw size={14} class={loading ? 'animate-spin-slow' : ''} />

@@ -3,7 +3,7 @@
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { onMount, tick } from 'svelte';
   import {
-    AppWindow, Search, RefreshCw, Trash2, LayoutGrid, Terminal, X,
+    AppWindow, Search, RefreshCw, Trash2, Terminal, X,
     Layers, AlertTriangle, CheckCircle, Play, FolderOpen, Copy,
     Info, Package, Smartphone, ImagePlus, History, Eye
   } from '@lucide/svelte';
@@ -855,7 +855,7 @@
 </script>
 
 <div class="module-page">
-  <PageHeader title="App Manager" subtitle="Review and remove installed graphical applications" icon={LayoutGrid}>
+  <PageHeader title="App Manager" subtitle="Review and remove installed graphical applications">
     <span class="scan-summary">
       {#if loading}
         <RefreshCw size={13} class="animate-spin-slow" /> Scanning…

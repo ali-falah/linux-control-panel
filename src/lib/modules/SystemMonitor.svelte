@@ -1185,7 +1185,7 @@
 </script>
 
 <div class="module-page">
-  <PageHeader title="Monitoring" subtitle="Real-time system health and process management." icon={Activity}>
+  <PageHeader title="Monitoring" subtitle="Real-time system health and process management.">
     <TabGroup size="sm"
       tabs={[
         { id: 'resources', label: 'Resources' },

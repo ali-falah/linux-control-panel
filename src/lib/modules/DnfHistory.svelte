@@ -959,7 +959,7 @@
 </script>
 
 <div class="module-page">
-  <PageHeader title="Packages & Updates" subtitle="Manage packages, view history, and perform system upgrades" icon={Package}>
+  <PageHeader title="Packages & Updates" subtitle="Manage packages, view history, and perform system upgrades">
     {#if activeTab === 'history'}
       <div class="custom-range-container">
         <Select

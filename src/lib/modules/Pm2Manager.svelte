@@ -2036,7 +2036,7 @@
   <PageHeader 
     title="PM2 Manager" 
     subtitle="Node.js process monitoring, cluster balancing, and real-time logs" 
-    icon={Layers}
+   
   >
     <div class="header-action-btns">
       <Button 
@@ -4876,7 +4876,6 @@
     display: flex;
     flex-direction: column;
     gap: var(--page-content-gap);
-    padding: 20px;
     position: absolute;
     inset: 0;
     overflow: hidden;

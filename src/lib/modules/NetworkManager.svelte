@@ -942,7 +942,7 @@
 </script>
 
 <div class="module-page">
-  <PageHeader title="Advanced Network" icon={Wifi} description="Manage network interfaces, connection profiles, subnets, and routing" />
+  <PageHeader title="Advanced Network" description="Manage network interfaces, connection profiles, subnets, and routing" />
 
   {#if selectedConnectionUuid !== null}
     <!-- ══════════════════════════════════════════════════════════════════════════

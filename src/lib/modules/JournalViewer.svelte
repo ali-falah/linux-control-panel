@@ -1220,7 +1220,7 @@
   <PageHeader
     title="Journal Logs"
     subtitle="Live systemd journal, authentication, audit, and runtime-threat events"
-    icon={FileText}
+   
   >
     <TabGroup tabs={LOG_TABS} bind:activeTab={activeTab} onchange={handleTabChange} size="sm" class="header-tabs" />
     <button

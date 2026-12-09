@@ -1028,7 +1028,7 @@
 </script>
 
 <div class="module-page">
-  <PageHeader title="Device Manager" icon={HardDrive} description="Hardware inventory, disk diagnostics & motherboard topology">
+  <PageHeader title="Device Manager" description="Hardware inventory, disk diagnostics & motherboard topology">
     <TabGroup size="sm"
       tabs={[
         { id: 'list', label: 'Device Inventory' },

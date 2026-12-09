@@ -746,7 +746,7 @@
   <PageHeader
     title="Repo Manager"
     subtitle="Repositories dnf5 uses — enable, disable and health-check them"
-    icon={Database}
+   
   >
     <div style="display:flex; align-items:center; gap:10px; flex-wrap: wrap;">
       <TabGroup
