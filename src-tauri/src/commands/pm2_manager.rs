@@ -116,6 +116,8 @@ pub struct Pm2SavedDumpApp {
 pub struct Pm2LogFileInfo {
     pub name: String,
     pub size: u64,
+    /// Last write time in unix seconds; absent when the platform reports none.
+    pub modified: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1501,6 +1503,14 @@ pub async fn pm2_get_log_overview() -> Result<Pm2LogOverview, String> {
                 files.push(Pm2LogFileInfo {
                     name: entry.file_name().to_string_lossy().to_string(),
                     size: metadata.len(),
+                    modified: metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| {
+                            time.duration_since(std::time::UNIX_EPOCH)
+                                .ok()
+                                .map(|duration| duration.as_secs())
+                        }),
                 });
             }
         }

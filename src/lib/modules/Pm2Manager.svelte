@@ -113,6 +113,7 @@
   interface Pm2LogFileInfo {
     name: string;
     size: number;
+    modified?: number | null;
   }
 
   interface Pm2LogOverview {
@@ -1094,6 +1095,15 @@
       : selectedProcess.out_log_path;
   }
 
+  /** The already-measured overview row for the log file on screen, if the
+   *  overview listed it (it only reports the largest files). */
+  const currentLogFile = $derived.by(() => {
+    const path = currentLogPath();
+    if (!path || !logOverview) return null;
+    const name = path.split('/').pop() || '';
+    return logOverview.files.find((file) => file.name === name) ?? null;
+  });
+
   async function openLogFolder() {
     const home = systemStatus?.pm2_home;
     const directory = logOverview?.directory || (home ? `${home}/logs` : '');
@@ -1542,6 +1552,8 @@
       logFollow = true;
       logAtBottom = true;
       loadLogs();
+      // The header shows the file's size and age, so re-measure it on open.
+      void loadLogOverview();
     }
   }
 
@@ -1559,6 +1571,7 @@
     logFollow = true;
     logAtBottom = true;
     loadLogs();
+    void loadLogOverview();
   }
 
   function openProcessContextMenu(event: MouseEvent, proc: Pm2Process) {
@@ -3126,13 +3139,12 @@
                     </Button>
 
                     <Button
-                      variant={logAutoRefresh ? 'primary' : 'outline'}
+                      variant={logAutoRefresh ? 'ghost' : 'primary'}
                       size="sm"
                       onclick={() => logAutoRefresh = !logAutoRefresh}
-                      title="Toggle live auto polling"
+                      title={logAutoRefresh ? `Pause log auto-refresh (re-reads the file every ${logRefreshInterval}s)` : 'Resume log auto-refresh'}
                     >
-                      <RotateCw size={12} class={logAutoRefresh ? 'spin' : ''} />
-                      <span>{logAutoRefresh ? 'Live (2s)' : 'Paused'}</span>
+                      {#if logAutoRefresh}<Pause size={12} /> Pause{:else}<Play size={12} /> Resume{/if}
                     </Button>
 
                     <Button
@@ -3199,6 +3211,14 @@
                       <span class="log-source-path font-mono" title={selectedLogType === 'err' ? selectedProcess.err_log_path : selectedProcess.out_log_path}>
                         {selectedLogType === 'err' ? selectedProcess.err_log_path : selectedProcess.out_log_path}
                       </span>
+                      {#if currentLogFile}
+                        <span
+                          class="log-source-meta font-mono"
+                          title={currentLogFile.modified ? `Last written ${new Date(currentLogFile.modified * 1000).toLocaleString()}` : 'Last write time is not available'}
+                        >
+                          {formatBytes(currentLogFile.size)}{#if currentLogFile.modified} · written {formatRelativeTime(currentLogFile.modified)}{/if}
+                        </span>
+                      {/if}
                     </div>
                     <div class="log-header-actions">
                       <button
@@ -3228,7 +3248,7 @@
                     {#if logLoading && parsedLogs.length === 0}
                       <div class="log-state-msg">
                         <RotateCw size={22} class="spin text-accent" />
-                        <span>Streaming PM2 log output…</span>
+                        <span>Reading PM2 log file… auto-refresh every {logRefreshInterval}s</span>
                       </div>
                     {:else if parsedLogs.length === 0}
                       <div class="log-state-msg">
@@ -5934,6 +5954,9 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }.log-source-meta {
+    flex-shrink: 0;
+    white-space: nowrap;
   }.log-count-tag {
     font-size: 10px;
     color: var(--log-ts);

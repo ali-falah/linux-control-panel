@@ -46,7 +46,7 @@
 
   interface NginxInstallInfo { installed: boolean; version: string; }
   interface NginxServiceStatus { active: boolean; status: string; since: string; sub_state: string; }
-  interface NginxTestResult { passed: boolean; output: string; timestamp: string; }
+  interface NginxTestResult { passed: boolean; output: string; timestamp: string; needs_admin: boolean; }
   interface NginxSite {
     name: string;
     path: string;
@@ -357,6 +357,11 @@
       if (code >= 400) return 'sev-4';
     }
     return '';
+  }
+
+  /** The first error-level line of an `nginx -t` output — what an admin needs at a glance. */
+  function firstTestError(output: string): string {
+    return output.split('\n').map((line) => line.trim()).find((line) => rawLineSeverity(line) === 'sev-5') ?? '';
   }
 
   let logStatusFilter = $state<'all' | '2xx' | '3xx' | '4xx' | '5xx'>('all');
@@ -2312,7 +2317,8 @@
               </div>
 
               {#if testResult}
-                {@const needsAdmin = !testResult.passed && testResult.output.includes('Admin mode is off')}
+                {@const needsAdmin = !testResult.passed && testResult.needs_admin}
+                {@const firstError = !testResult.passed && !needsAdmin ? firstTestError(testResult.output) : ''}
                 <div class="test-result {testResult.passed ? 'test-pass' : needsAdmin ? 'test-warn' : 'test-fail'}">
                   {#if testResult.passed}
                     <CheckCircle size={17} /> <span>Configuration Syntax OK</span>
@@ -2324,18 +2330,27 @@
                   <span style="margin-left:auto; font-size:11px; opacity:0.8; font-weight:normal;">{testResult.timestamp}</span>
                 </div>
 
+                {#if firstError}
+                  <div class="test-result test-fail test-first-error">
+                    <AlertTriangle size={15} style="flex-shrink:0;" />
+                    <span>{firstError}</span>
+                  </div>
+                {/if}
+
                 {#if testResult.output && testResult.output.trim()}
                   <div class="test-output-wrap">
+                    <div class="inspect-toolbar test-output-bar">
+                      <span class="inspect-label">Raw output</span>
+                      <button 
+                        type="button" 
+                        class="inspect-copy-icon-btn" 
+                        onclick={() => { navigator.clipboard.writeText(testResult!.output); uiStore.addToast('Copied test output', 'info'); }}
+                        title="Copy test output"
+                      >
+                        <Copy size={12} />
+                      </button>
+                    </div>
                     <pre class="test-output">{testResult.output}</pre>
-                    <button 
-                      type="button" 
-                      class="inspect-copy-icon-btn" 
-                      style="position:absolute; top:6px; right:8px;"
-                      onclick={() => { navigator.clipboard.writeText(testResult!.output); uiStore.addToast('Copied test output', 'info'); }}
-                      title="Copy test output"
-                    >
-                      <Copy size={12} />
-                    </button>
                   </div>
                 {/if}
               {:else}
@@ -4721,12 +4736,22 @@
     background: var(--color-warning-muted);
     color: var(--color-warning);
     border: 1px solid rgba(245, 158, 11, 0.3);
+  }.test-first-error {
+    align-items: flex-start;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
   }.test-output-wrap {
     position: relative;
     background: var(--color-bg-base);
     border: 1px solid var(--color-border);
     border-radius: 8px;
     overflow: hidden;
+  }.test-output-bar {
+    padding: 4px 8px 4px 12px;
+    border-bottom: 1px solid var(--color-border);
   }.test-output {
     max-height: 85px;
     overflow: auto;
