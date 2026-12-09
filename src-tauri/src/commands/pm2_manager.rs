@@ -82,6 +82,13 @@ pub struct Pm2EcosystemFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pm2StartupStatus {
     pub is_enabled: bool,
+    /// Whether the pm2-<user>.service unit file is present on disk.
+    pub unit_exists: bool,
+    /// Normalized `systemctl is-enabled` result: enabled | disabled |
+    /// not-found | other | unknown. "unknown" means no trustworthy answer.
+    pub unit_file_state: String,
+    /// False when systemctl is unavailable, so the UI cannot claim a state.
+    pub systemctl_available: bool,
     pub service_name: Option<String>,
     pub user: String,
     pub startup_command_hint: String,
@@ -1851,29 +1858,64 @@ pub async fn pm2_start_ecosystem(
     }
 }
 
+/// Normalize the single-line output of `systemctl is-enabled <unit>`.
+/// Anything unrecognized stays "unknown" so the UI never claims a state that
+/// systemctl did not report. Runtime-only and special states are not boot
+/// startup, so they are reported as "other" rather than "enabled".
+fn normalize_unit_file_state(stdout: &str, exit_success: bool) -> &'static str {
+    let state = stdout.trim();
+    // An empty answer from a failed systemctl call is not proof that the unit
+    // is missing (e.g. no bus); keep it unknown instead of guessing.
+    if state.is_empty() && !exit_success {
+        return "unknown";
+    }
+    match state {
+        "enabled" => "enabled",
+        "disabled" => "disabled",
+        "not-found" | "" => "not-found",
+        "enabled-runtime" | "masked" | "masked-runtime" | "static" | "indirect"
+        | "generated" | "alias" | "bad" => "other",
+        _ => "unknown",
+    }
+}
+
 #[tauri::command]
 pub async fn pm2_get_startup_status() -> Result<Pm2StartupStatus, String> {
     let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
     let service_name = format!("pm2-{}", user);
+    let unit_name = format!("{service_name}.service");
+    let systemctl_available = crate::binary_exists("systemctl").await;
 
-    // Check systemctl is-enabled pm2-<user>
-    let out = Command::new("systemctl")
-        .args(["is-enabled", &service_name])
-        .output()
-        .await;
-
-    let mut is_enabled = false;
-    if let Ok(o) = out {
-        let status = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        if status == "enabled" {
-            is_enabled = true;
+    let mut unit_file_state = "unknown".to_string();
+    if systemctl_available {
+        if let Ok(out) = Command::new("systemctl")
+            .args(["is-enabled", &unit_name])
+            .output()
+            .await
+        {
+            unit_file_state = normalize_unit_file_state(
+                &String::from_utf8_lossy(&out.stdout),
+                out.status.success(),
+            )
+            .to_string();
         }
     }
+
+    // The file check covers a unit installed by `pm2 startup`; a recognized
+    // systemctl state also proves existence (e.g. a vendor-provided unit).
+    let unit_exists = matches!(unit_file_state.as_str(), "enabled" | "disabled" | "other")
+        || crate::commands::service_manager::unit_file_exists(unit_name, Some(false))
+            .await
+            .unwrap_or(false);
+    let is_enabled = unit_file_state == "enabled";
 
     let startup_command_hint = format!("pm2 startup systemd -u {} --hp {}", user, std::env::var("HOME").unwrap_or_default());
 
     Ok(Pm2StartupStatus {
         is_enabled,
+        unit_exists,
+        unit_file_state,
+        systemctl_available,
         service_name: Some(service_name),
         user,
         startup_command_hint,
@@ -1883,8 +1925,8 @@ pub async fn pm2_get_startup_status() -> Result<Pm2StartupStatus, String> {
 #[cfg(test)]
 mod pm2_validation_tests {
     use super::{
-        ecosystem_filename_allowed, valid_env_key, valid_memory_size, valid_process_name,
-        valid_target, validate_ecosystem_path, validate_script_path,
+        ecosystem_filename_allowed, normalize_unit_file_state, valid_env_key, valid_memory_size,
+        valid_process_name, valid_target, validate_ecosystem_path, validate_script_path,
     };
 
     fn test_dir(label: &str) -> std::path::PathBuf {
@@ -1920,6 +1962,28 @@ mod pm2_validation_tests {
         assert!(!valid_env_key("1INVALID"));
         assert!(!valid_env_key("HAS-DASH"));
         assert!(!valid_env_key("HAS SPACE"));
+    }
+
+    #[test]
+    fn startup_unit_state_is_parsed_without_guessing() {
+        assert_eq!(normalize_unit_file_state("enabled\n", true), "enabled");
+        assert_eq!(normalize_unit_file_state("disabled\n", false), "disabled");
+        assert_eq!(normalize_unit_file_state("not-found\n", false), "not-found");
+        assert_eq!(normalize_unit_file_state("", true), "not-found");
+        assert_eq!(normalize_unit_file_state("", false), "unknown");
+        assert_eq!(normalize_unit_file_state("masked\n", false), "other");
+        // Runtime-only enablement is not persistent boot startup.
+        assert_eq!(normalize_unit_file_state("enabled-runtime\n", true), "other");
+        assert_eq!(normalize_unit_file_state("unexpected output\n", true), "unknown");
+    }
+
+    #[test]
+    fn startup_service_name_uses_the_shared_unit_validation() {
+        let valid = |name: &str| crate::utils::root_policy::service_unit_name_valid(name).is_ok();
+        assert!(valid("pm2-alice.service"));
+        assert!(!valid("pm2-alice"));
+        assert!(!valid("pm2-al ice.service"));
+        assert!(!valid("pm2-alice;rm.service"));
     }
 
     #[test]

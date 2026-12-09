@@ -15,6 +15,7 @@
   import SearchBar from '../components/ui/SearchBar.svelte';
   import Select from '../components/ui/Select.svelte';
   import Button from '../components/ui/Button.svelte';
+  import Badge from '../components/ui/Badge.svelte';
   import Stepper from '../components/ui/Stepper.svelte';
   import EmptyState from '../components/ui/EmptyState.svelte';
   import CodeEditor from '../components/CodeEditor.svelte';
@@ -101,6 +102,9 @@
 
   interface Pm2StartupStatus {
     is_enabled: boolean;
+    unit_exists: boolean;
+    unit_file_state: string;
+    systemctl_available: boolean;
     service_name?: string;
     user: string;
     startup_command_hint: string;
@@ -184,6 +188,11 @@
   let processes = $state<Pm2Process[]>([]);
   let ecosystemFiles = $state<Pm2EcosystemFile[]>([]);
   let startupStatus = $state<Pm2StartupStatus | null>(null);
+  let startupActionBusy = $state(false);
+  // `unknown` means systemctl did not give a trustworthy answer.
+  let startupStatusKnown = $derived(
+    !!startupStatus && startupStatus.systemctl_available && startupStatus.unit_file_state !== 'unknown'
+  );
   let savedDumpApps = $state<Pm2SavedDumpApp[]>([]);
   let savedDumpLoaded = $state(false);
 
@@ -205,7 +214,7 @@
   let searchQuery = $state('');
   let statusFilter = $state<'all' | 'online' | 'stopped' | 'errored'>('all');
   let namespaceFilter = $state('all');
-  let fleetView = $state<'cards' | 'table'>('cards');
+  let fleetView = $state<'cards' | 'table'>('table');
   let processSortKey = $state<'name' | 'status' | 'cpu' | 'memory' | 'restarts' | 'uptime' | 'instances'>('name');
   let processSortAsc = $state(true);
   let processPollPaused = $state(false);
@@ -216,6 +225,7 @@
 
   let uiStateLoaded = $state(false);
   const UI_STATE_KEY = 'lcp_pm2_ui_v1';
+  const UI_STATE_VERSION = 2;
   const HISTORY_LIMIT = 40;
 
   // Copy Feedback
@@ -712,7 +722,14 @@
       const raw = localStorage.getItem(UI_STATE_KEY);
       if (!raw) return;
       const state = JSON.parse(raw);
-      if (state.fleetView === 'cards' || state.fleetView === 'table') fleetView = state.fleetView;
+      // A legacy cache (no version marker) may still hold the old 'cards'
+      // default; ignore only that value, keep every other saved setting.
+      if (
+        state.uiVersion === UI_STATE_VERSION &&
+        (state.fleetView === 'cards' || state.fleetView === 'table')
+      ) {
+        fleetView = state.fleetView;
+      }
       if (['all', 'online', 'stopped', 'errored'].includes(state.statusFilter)) {
         statusFilter = state.statusFilter;
       }
@@ -744,6 +761,7 @@
 
   $effect(() => {
     const snapshot = {
+      uiVersion: UI_STATE_VERSION,
       fleetView,
       statusFilter,
       searchQuery,
@@ -1432,6 +1450,36 @@
       `Are you sure you want to remove "${label}" from ~/.pm2/dump.pm2? It will no longer be restored automatically on system reboot.`,
       () => handleDeleteSavedApp(app),
       true
+    );
+  }
+
+  async function setStartupEnabled(enable: boolean) {
+    const service = startupStatus?.service_name;
+    if (!service || !startupStatusKnown || !startupStatus?.unit_exists) return;
+    startupActionBusy = true;
+    try {
+      // Shared privileged route: the helper re-validates the unit name and
+      // protected-unit policy. Never touch the PM2 daemon itself.
+      await invoke('unit_action', {
+        name: `${service}.service`,
+        action: enable ? 'enable' : 'disable',
+        userMode: false,
+      });
+      startupStatus = await invoke<Pm2StartupStatus>('pm2_get_startup_status');
+    } catch (err) {
+      uiStore.handleError(err, `Failed to ${enable ? 'enable' : 'disable'} ${service}.service`);
+    } finally {
+      startupActionBusy = false;
+    }
+  }
+
+  function promptSetStartupEnabled(enable: boolean) {
+    const service = `${startupStatus?.service_name || 'pm2-<user>'}.service`;
+    uiStore.confirm(
+      enable ? 'Enable PM2 boot startup' : 'Disable PM2 boot startup',
+      `This ${enable ? 'enables' : 'disables'} ${service} ${enable ? 'so PM2 starts automatically at boot' : 'so PM2 will no longer start at boot'}. A polkit prompt may appear.`,
+      () => setStartupEnabled(enable),
+      !enable
     );
   }
 
@@ -2683,9 +2731,14 @@
                         {/if}
                       </div>
 
-                      <span class="mode-tag {p.exec_mode === 'cluster_mode' ? 'cluster' : 'fork'}">
-                        {p.exec_mode === 'cluster_mode' ? `cluster (${p.instances})` : 'fork'}
-                      </span>
+                      <div class="proc-card-badges">
+                        <Badge variant={p.status === 'online' ? 'success' : isErrored ? 'error' : 'muted'}>
+                          {p.status.toUpperCase()}
+                        </Badge>
+                        <span class="mode-tag {p.exec_mode === 'cluster_mode' ? 'cluster' : 'fork'}">
+                          {p.exec_mode === 'cluster_mode' ? `cluster (${p.instances})` : 'fork'}
+                        </span>
+                      </div>
                     </div>
 
                     <!-- Path Subtext -->
@@ -3461,10 +3514,16 @@
             <div class="details-list">
               <div class="detail-row">
                 <span class="detail-label">Startup Service Status</span>
-                {#if startupStatus?.is_enabled}
-                  <span class="badge badge-success">Enabled (pm2-{startupStatus.user})</span>
+                {#if !startupStatusKnown}
+                  <Badge variant="info">Status Unavailable</Badge>
+                {:else if startupStatus?.is_enabled}
+                  <Badge variant="success">Enabled (pm2-{startupStatus?.user})</Badge>
+                {:else if startupStatus?.unit_file_state === 'disabled'}
+                  <Badge variant="warning">Installed · Disabled</Badge>
+                {:else if startupStatus?.unit_exists}
+                  <Badge variant="warning">Installed · Not enabled at boot</Badge>
                 {:else}
-                  <span class="badge badge-neutral">Not Configured</span>
+                  <Badge variant="muted">Not Configured</Badge>
                 {/if}
               </div>
               <div class="detail-row">
@@ -3472,6 +3531,31 @@
                 <span class="detail-val font-mono">{startupStatus?.user || 'user'}</span>
               </div>
             </div>
+
+            {#if startupStatusKnown && startupStatus?.unit_exists}
+              <div class="card-footer-actions">
+                {#if startupStatus?.is_enabled}
+                  <Button
+                    variant="danger"
+                    size="xs"
+                    disabled={startupActionBusy}
+                    loading={startupActionBusy}
+                    onclick={() => promptSetStartupEnabled(false)}
+                  >
+                    Disable boot startup
+                  </Button>
+                {:else}
+                  <Button
+                    size="xs"
+                    disabled={startupActionBusy}
+                    loading={startupActionBusy}
+                    onclick={() => promptSetStartupEnabled(true)}
+                  >
+                    Enable boot startup
+                  </Button>
+                {/if}
+              </div>
+            {/if}
 
             <div class="startup-hint-box">
               <p class="hint-title">To enable PM2 systemd boot auto-start, run this command in terminal:</p>
@@ -5095,6 +5179,7 @@
   }.fleet-table :global(.th-content) {
     display: flex;
     align-items: center;
+    justify-content: flex-start;
     gap: 3px;
   }.fleet-table :global(.th-sort-icon) {
     font-size: 9px;
@@ -5134,7 +5219,7 @@
   }.fleet-num {
     font-family: var(--font-mono);
     font-size: 10px;
-    text-align: right;
+    text-align: left;
     white-space: nowrap;
   }.fleet-limit {
     font-size: 9px;
@@ -5187,6 +5272,11 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }.proc-card-badges {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
   }.proc-identity {
     display: flex;
     align-items: center;
