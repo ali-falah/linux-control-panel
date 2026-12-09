@@ -1904,17 +1904,18 @@
     flex-shrink: 0;
   }
 
-  /* Topology: outer area is the scroll container */
+  /* Topology: each card scrolls its own list, not the shared outer area */
   .topology-scroll-area {
     min-height: 0;
+    overflow: hidden;
   }
 
   .topology-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
     gap: 16px;
-    /* fill the scroll container so cards stretch even when content is short */
-    min-height: 100%;
+    height: 100%;
+    min-height: 0;
     align-items: stretch;
   }
 
@@ -1922,7 +1923,7 @@
   .topo-card {
     display: flex;
     flex-direction: column;
-    /* no max-height — card fills available height naturally */
+    min-height: 0;
   }
 
   .topo-card .topo-list {
@@ -2675,6 +2676,11 @@
     .smart-summary-row,
     .topology-grid {
       grid-template-columns: minmax(0, 1fr);
+    }
+
+    /* Stacked cards still scroll their own lists instead of the page. */
+    .topology-grid {
+      grid-auto-rows: minmax(0, 1fr);
     }
 
     :global(.inventory-table table) {
