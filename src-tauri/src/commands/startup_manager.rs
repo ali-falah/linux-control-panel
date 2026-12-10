@@ -111,6 +111,61 @@ fn parse_unit_files(output: &str, scope: &str, units: &mut Vec<SystemdUnit>) {
     }
 }
 
+/// Vendor-specific flags that can override the standard `Hidden` key.
+const AUTOSTART_VENDOR_KEYS: [&str; 2] = ["X-GNOME-Autostart-enabled", "X-KDE-Autostart-enabled"];
+
+/// Resolve the effective state: GNOME and KDE each honour `Hidden`, but an
+/// explicit vendor flag can disagree with it, so any disabling key wins.
+fn autostart_enabled(content: &str) -> bool {
+    !content.lines().any(|line| {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            return false;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "Hidden" => value == "true",
+            key if AUTOSTART_VENDOR_KEYS.contains(&key) => value == "false",
+            _ => false,
+        }
+    })
+}
+
+/// Keep `Hidden` and any existing vendor flags in sync so both desktops honour
+/// the same state. Unrelated lines and keys are preserved; a missing `Hidden`
+/// is inserted after `[Desktop Entry]`, and absent vendor keys are not invented.
+fn apply_autostart_state(content: &str, enabled: bool) -> String {
+    let mut lines: Vec<String> = content.lines().map(|line| line.to_string()).collect();
+    let hidden_value = if enabled { "false" } else { "true" };
+    let vendor_value = if enabled { "true" } else { "false" };
+    let mut found_hidden = false;
+
+    for line in &mut lines {
+        let Some((key, _)) = line.trim().split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "Hidden" => {
+                *line = format!("Hidden={hidden_value}");
+                found_hidden = true;
+            }
+            key if AUTOSTART_VENDOR_KEYS.contains(&key) => {
+                *line = format!("{key}={vendor_value}");
+            }
+            _ => {}
+        }
+    }
+
+    if !found_hidden {
+        let insert_pos = lines
+            .iter()
+            .position(|line| line.trim() == "[Desktop Entry]")
+            .map_or(lines.len(), |pos| pos + 1);
+        lines.insert(insert_pos, format!("Hidden={hidden_value}"));
+    }
+
+    lines.join("\n")
+}
+
 /// List XDG autostart entries from ~/.config/autostart/
 #[tauri::command]
 pub async fn list_autostart_entries() -> Result<Vec<AutostartEntry>, String> {
@@ -140,7 +195,7 @@ pub async fn list_autostart_entries() -> Result<Vec<AutostartEntry>, String> {
         let mut name = String::new();
         let mut exec = String::new();
         let mut comment = String::new();
-        let mut enabled = true;
+        let enabled = autostart_enabled(&content);
         let mut icon: Option<String> = None;
 
         for line in content.lines() {
@@ -150,12 +205,6 @@ pub async fn list_autostart_entries() -> Result<Vec<AutostartEntry>, String> {
                     "Name" => name = val.trim().to_string(),
                     "Exec" => exec = val.trim().to_string(),
                     "Comment" => comment = val.trim().to_string(),
-                    "X-GNOME-Autostart-enabled" => enabled = val.trim() != "false",
-                    "Hidden" => {
-                        if val.trim() == "true" {
-                            enabled = false
-                        }
-                    }
                     "Icon" => icon = Some(val.trim().to_string()),
                     _ => {}
                 }
@@ -232,63 +281,24 @@ pub async fn toggle_service_unit(name: String, enabled: bool, scope: String) -> 
     Ok(())
 }
 
-/// Toggle an XDG autostart entry by writing X-GNOME-Autostart-enabled
+/// Toggle an XDG autostart entry, keeping GNOME and KDE flags in sync
 #[tauri::command]
 pub async fn toggle_autostart(file_path: String, enabled: bool) -> Result<(), String> {
-    let content =
-        fs::read_to_string(&file_path).map_err(|e| format!("Failed to read desktop file: {e}"))?;
+    let autostart_dir = get_autostart_dir()?;
+    let canonical_path = validate_autostart_file_path(&file_path, &autostart_dir)?;
+    let content = fs::read_to_string(&canonical_path)
+        .map_err(|e| format!("Failed to read desktop file: {e}"))?;
+    let new_content = apply_autostart_state(&content, enabled);
 
-    let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
-    let mut found_enabled = false;
-    let mut found_hidden = false;
-
-    for line in &mut lines {
-        let trimmed = line.trim().to_string();
-        if trimmed.starts_with("X-GNOME-Autostart-enabled=") {
-            *line = format!(
-                "X-GNOME-Autostart-enabled={}",
-                if enabled { "true" } else { "false" }
-            );
-            found_enabled = true;
-        }
-        if trimmed.starts_with("Hidden=") {
-            *line = format!("Hidden={}", if enabled { "false" } else { "true" });
-            found_hidden = true;
-        }
-    }
-
-    if !found_enabled {
-        // Find the [Desktop Entry] section and insert after it
-        let mut insert_pos = lines.len();
-        for (i, line) in lines.iter().enumerate() {
-            if line.trim() == "[Desktop Entry]" {
-                insert_pos = i + 1;
-                break;
-            }
-        }
-        lines.insert(
-            insert_pos,
-            format!(
-                "X-GNOME-Autostart-enabled={}",
-                if enabled { "true" } else { "false" }
-            ),
-        );
-    }
-
-    if !found_hidden {
-        // Mark Hidden as false when enabling
-        if !enabled {
-            lines.push("Hidden=true".to_string());
-        }
-    }
-
-    let new_content = lines.join("\n");
-
-    fs::write(&file_path, new_content).map_err(|e| format!("Failed to write desktop file: {e}"))?;
+    fs::write(&canonical_path, new_content)
+        .map_err(|e| format!("Failed to write desktop file: {e}"))?;
 
     log_to_file(
         "INFO",
-        &format!("Autostart entry {file_path} enabled={enabled}"),
+        &format!(
+            "Autostart entry {} enabled={enabled}",
+            canonical_path.display()
+        ),
     );
     Ok(())
 }
@@ -363,8 +373,6 @@ pub async fn save_autostart_entry(
         let mut found_name = false;
         let mut found_exec = false;
         let mut found_comment = false;
-        let mut found_enabled = false;
-        let mut found_hidden = false;
         let mut icon: Option<String> = None;
 
         for line in &mut lines {
@@ -378,15 +386,6 @@ pub async fn save_autostart_entry(
             } else if trimmed.starts_with("Comment=") {
                 *line = format!("Comment={trimmed_comment}");
                 found_comment = true;
-            } else if trimmed.starts_with("X-GNOME-Autostart-enabled=") {
-                *line = format!(
-                    "X-GNOME-Autostart-enabled={}",
-                    if enabled { "true" } else { "false" }
-                );
-                found_enabled = true;
-            } else if trimmed.starts_with("Hidden=") {
-                *line = format!("Hidden={}", if enabled { "false" } else { "true" });
-                found_hidden = true;
             } else if let Some((k, v)) = trimmed.split_once('=') {
                 if k.trim() == "Icon" {
                     icon = Some(v.trim().to_string());
@@ -417,26 +416,9 @@ pub async fn save_autostart_entry(
         }
         if !found_comment && !trimmed_comment.is_empty() {
             lines.insert(insert_pos, format!("Comment={trimmed_comment}"));
-            insert_pos += 1;
-        }
-        if !found_enabled {
-            lines.insert(
-                insert_pos,
-                format!(
-                    "X-GNOME-Autostart-enabled={}",
-                    if enabled { "true" } else { "false" }
-                ),
-            );
-            insert_pos += 1;
-        }
-        if !found_hidden {
-            lines.insert(
-                insert_pos,
-                format!("Hidden={}", if enabled { "false" } else { "true" }),
-            );
         }
 
-        let new_content = lines.join("\n");
+        let new_content = apply_autostart_state(&lines.join("\n"), enabled);
         fs::write(&canonical_path, new_content)
             .map_err(|e| format!("Failed to update desktop file: {e}"))?;
 
@@ -482,18 +464,19 @@ pub async fn save_autostart_entry(
             target_path = autostart_dir.join(format!("{safe_stem}-{timestamp}.desktop"));
         }
 
-        let content = format!(
+        // Values are filled by apply_autostart_state so every desktop sees the same state.
+        let template = format!(
             "[Desktop Entry]\n\
             Type=Application\n\
             Name={trimmed_name}\n\
             Exec={trimmed_exec}\n\
             Comment={trimmed_comment}\n\
-            Hidden={}\n\
+            Hidden=\n\
             NoDisplay=false\n\
-            X-GNOME-Autostart-enabled={}\n",
-            if enabled { "false" } else { "true" },
-            if enabled { "true" } else { "false" }
+            X-GNOME-Autostart-enabled=\n\
+            X-KDE-Autostart-enabled=\n"
         );
+        let content = format!("{}\n", apply_autostart_state(&template, enabled));
 
         fs::write(&target_path, content)
             .map_err(|e| format!("Failed to create desktop file: {e}"))?;
@@ -528,3 +511,140 @@ pub async fn delete_autostart_entry(file_path: String) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enabling_clears_stale_hidden_and_vendor_flags() {
+        let original = "[Desktop Entry]\n\
+            Type=Application\n\
+            Exec=app\n\
+            Hidden=true\n\
+            X-GNOME-Autostart-enabled=false\n\
+            X-KDE-Autostart-enabled=false\n";
+        let updated = apply_autostart_state(original, true);
+
+        assert_eq!(
+            updated,
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Exec=app\n\
+             Hidden=false\n\
+             X-GNOME-Autostart-enabled=true\n\
+             X-KDE-Autostart-enabled=true"
+        );
+        assert!(autostart_enabled(&updated));
+    }
+
+    #[test]
+    fn disabling_sets_hidden_and_vendor_flags_false() {
+        let original = "[Desktop Entry]\n\
+            Name=App\n\
+            Hidden=false\n\
+            X-GNOME-Autostart-enabled=true\n\
+            X-KDE-Autostart-enabled=true\n\
+            Other=keep\n";
+        let updated = apply_autostart_state(original, false);
+
+        assert_eq!(
+            updated,
+            "[Desktop Entry]\n\
+             Name=App\n\
+             Hidden=true\n\
+             X-GNOME-Autostart-enabled=false\n\
+             X-KDE-Autostart-enabled=false\n\
+             Other=keep"
+        );
+        assert!(!autostart_enabled(&updated));
+    }
+
+    #[test]
+    fn vendor_only_entries_report_the_effective_state() {
+        assert!(!autostart_enabled(
+            "[Desktop Entry]\nX-KDE-Autostart-enabled=false\n"
+        ));
+        assert!(autostart_enabled(
+            "[Desktop Entry]\nX-GNOME-Autostart-enabled=true\n"
+        ));
+        assert!(!autostart_enabled(
+            "[Desktop Entry]\nHidden=false\nX-KDE-Autostart-enabled=false\n"
+        ));
+        assert!(autostart_enabled("[Desktop Entry]\nHidden=false\n"));
+
+        let kde_only =
+            apply_autostart_state("[Desktop Entry]\nX-KDE-Autostart-enabled=false\n", false);
+        assert_eq!(
+            kde_only,
+            "[Desktop Entry]\nHidden=true\nX-KDE-Autostart-enabled=false"
+        );
+    }
+
+    #[test]
+    fn unknown_keys_and_unrelated_lines_survive() {
+        let original = "# header\n\
+            \n\
+            [Desktop Entry]\n\
+            Type=Application\n\
+            Exec=/usr/bin/app --flag=x=y\n\
+            Icon=app\n\
+            Hidden=true\n\
+            X-Custom=keep\n\
+            #X-GNOME-Autostart-enabled=false\n\
+            \n\
+            [Desktop Action extra]\n\
+            Name=Extra\n\
+            Exec=extra\n";
+        let updated = apply_autostart_state(original, true);
+
+        assert_eq!(
+            updated,
+            original.replace("Hidden=true", "Hidden=false").trim_end()
+        );
+        assert!(updated.contains("#X-GNOME-Autostart-enabled=false"));
+        assert!(updated.contains("[Desktop Action extra]\nName=Extra"));
+    }
+
+    #[test]
+    fn no_duplicate_keys_are_introduced() {
+        let once = apply_autostart_state(
+            "[Desktop Entry]\n\
+             Hidden=true\n\
+             X-GNOME-Autostart-enabled=false\n\
+             X-KDE-Autostart-enabled=false\n",
+            true,
+        );
+        assert_eq!(apply_autostart_state(&once, true), once);
+
+        for key in [
+            "Hidden",
+            "X-GNOME-Autostart-enabled",
+            "X-KDE-Autostart-enabled",
+        ] {
+            assert_eq!(
+                once.lines()
+                    .filter(|line| line.trim_start().starts_with(&format!("{key}=")))
+                    .count(),
+                1,
+                "duplicate {key}"
+            );
+        }
+
+        // Vendor keys that were not in the file are not invented.
+        assert_eq!(
+            apply_autostart_state("[Desktop Entry]\nName=App\n", true),
+            "[Desktop Entry]\nHidden=false\nName=App"
+        );
+    }
+
+    #[test]
+    fn autostart_paths_outside_the_autostart_dir_are_rejected() {
+        let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let err = validate_autostart_file_path(
+            outside.to_str().expect("manifest path is UTF-8"),
+            Path::new("/nonexistent/autostart"),
+        )
+        .expect_err("path outside the autostart dir must be refused");
+        assert!(err.contains("outside ~/.config/autostart"));
+    }
+}

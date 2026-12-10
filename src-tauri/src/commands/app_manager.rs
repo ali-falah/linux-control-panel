@@ -2135,6 +2135,29 @@ pub async fn launch_desktop_app(file_path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Build the desktop-specific file-manager fallbacks used to preselect a file,
+/// in order, after the standard `org.freedesktop.FileManager1.ShowItems` DBus
+/// call. Both binaries are fixed names; the only arguments are the fixed
+/// `--select` flag and the already-validated absolute path — no shell and no
+/// other caller-controlled input. Kept separate from spawning so the ordering
+/// and argument shape can be tested without launching a real file manager.
+fn select_fallback_commands(
+    path: &std::path::Path,
+) -> Vec<(&'static str, Vec<std::ffi::OsString>)> {
+    ["nautilus", "dolphin"]
+        .into_iter()
+        .map(|program| {
+            (
+                program,
+                vec![
+                    std::ffi::OsString::from("--select"),
+                    path.as_os_str().to_os_string(),
+                ],
+            )
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub async fn reveal_in_file_manager(path: String) -> Result<(), String> {
     crate::utils::root_policy::ensure_openable_path(&path)?;
@@ -2162,14 +2185,16 @@ pub async fn reveal_in_file_manager(path: String) -> Result<(), String> {
             }
         }
 
-        // 2. Try nautilus --select
-        if tokio::process::Command::new("nautilus")
-            .arg("--select")
-            .arg(&abs_path)
-            .spawn()
-            .is_ok()
-        {
-            return Ok(());
+        // 2. Try each desktop file manager's --select (GNOME's nautilus,
+        //    KDE's dolphin), only as fixed binaries with the validated path.
+        for (program, args) in select_fallback_commands(&abs_path) {
+            if tokio::process::Command::new(program)
+                .args(&args)
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
+            }
         }
 
         // 3. Fallback: xdg-open parent folder
@@ -2481,6 +2506,35 @@ mod launch_tests {
         assert_eq!(items[0].package_id, "opencode-2.2.7-1.x86_64");
         assert_eq!(items[0].source, "RPM");
         assert_eq!(items[1].source, "Flatpak");
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::select_fallback_commands;
+    use std::ffi::OsString;
+
+    #[test]
+    fn fallback_file_managers_are_fixed_names_in_desktop_order() {
+        let commands = select_fallback_commands(std::path::Path::new("/tmp/example.txt"));
+        let programs: Vec<&str> = commands.iter().map(|(program, _)| *program).collect();
+        assert_eq!(programs, vec!["nautilus", "dolphin"]);
+    }
+
+    #[test]
+    fn fallback_commands_only_pass_select_and_the_validated_path() {
+        // Spaces and shell metacharacters stay ordinary characters in a single
+        // OsString argument — there is no shell to interpret them.
+        let path = std::path::Path::new("/home/user/a file & $name.txt");
+        let commands = select_fallback_commands(path);
+        let expected_args = vec![
+            OsString::from("--select"),
+            OsString::from(path.as_os_str()),
+        ];
+        assert_eq!(commands.len(), 2);
+        for (_, args) in &commands {
+            assert_eq!(args, &expected_args);
+        }
     }
 }
 

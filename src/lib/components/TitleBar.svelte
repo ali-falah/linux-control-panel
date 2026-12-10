@@ -9,35 +9,27 @@
 
   const maximizeLabel = $derived(isMaximized ? 'Restore window' : 'Maximize window');
 
-  let dragRegionEl = $state<HTMLDivElement | null>(null);
+  function isTauri(): boolean {
+    return '__TAURI_INTERNALS__' in window;
+  }
 
   function isControl(target: EventTarget | null): boolean {
     return target instanceof Element && !!target.closest('button, a, [role="button"], input, select, textarea');
   }
 
-  function restoreDragRegion() {
-    if (dragRegionEl && !dragRegionEl.hasAttribute('data-tauri-drag-region')) {
-      dragRegionEl.setAttribute('data-tauri-drag-region', '');
-    }
-  }
-
+  // Manual data-tauri-drag-region replacement (Tauri v2 docs): drive dragging
+  // and double-click maximize from mousedown so the native drag handler cannot
+  // consume the second press.
   function handleTitleBarMouseDown(event: MouseEvent) {
-    if (event.button !== 0 || event.detail !== 2 || isControl(event.target)) return;
-
-    // Tauri starts a native drag on mousedown, which swallows the DOM dblclick.
-    // Hide the drag marker for the second press so the window does not drag,
-    // then toggle maximize ourselves. Capture phase keeps this ahead of Tauri's
-    // own drag listener.
-    dragRegionEl?.removeAttribute('data-tauri-drag-region');
-    event.preventDefault();
-    void toggleMaximizeWindow();
-    setTimeout(restoreDragRegion, 0);
+    if (event.buttons !== 1 || isControl(event.target) || !isTauri()) return;
+    if (event.detail === 2) void toggleMaximizeWindow();
+    else void startDraggingWindow();
   }
 
   onMount(() => {
     // The window APIs only exist inside Tauri. In a plain browser there is no
     // native window to control, so leave the placeholder state untouched.
-    if (!('__TAURI_INTERNALS__' in window)) return;
+    if (!isTauri()) return;
 
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -64,6 +56,14 @@
       unlisten?.();
     };
   });
+
+  async function startDraggingWindow() {
+    try {
+      await getCurrentWindow().startDragging();
+    } catch (error) {
+      uiStore.handleError(error, 'Failed to start dragging the window.');
+    }
+  }
 
   async function minimizeWindow() {
     try {
@@ -95,16 +95,16 @@
 <header
   class="title-bar"
   aria-label="Window title bar"
-  onmousedowncapture={handleTitleBarMouseDown}
-  onmouseup={restoreDragRegion}
+  onmousedown={handleTitleBarMouseDown}
 >
   <!-- The real page navigation lives here, once, for every module. -->
   <div class="title-left">
     <BreadcrumbNav />
   </div>
 
-  <!-- Middle empty space: Tauri uses it to drag the frameless window. -->
-  <div class="drag-region" data-tauri-drag-region bind:this={dragRegionEl}></div>
+  <!-- Middle empty space: dragging and double-click are handled by the
+       titlebar's mousedown listener (no data-tauri-drag-region). -->
+  <div class="drag-region"></div>
 
   <div class="window-controls" role="group" aria-label="Window controls">
     <button
