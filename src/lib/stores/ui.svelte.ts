@@ -69,6 +69,8 @@ class UIStore {
   isOled = $state(false);
   /** Drawer docked as a side-by-side split view (only on wide screens) */
   isDrawerDocked = $state(false);
+  /** Advanced features (AI, Nginx, PM2, vault, audit, cron, env, COPR) — off by default */
+  advancedFeatures = $state(false);
   /** Screens that must confirm before a tab switch can discard unsaved work. */
   private leaveGuards: Array<() => boolean> = [];
   private skipLeaveGuard = false;
@@ -344,6 +346,19 @@ class UIStore {
   initDrawerDock() {
     if (typeof window !== 'undefined') {
       this.isDrawerDocked = localStorage.getItem('app_drawer_docked') === 'true';
+    }
+  }
+
+  initAdvancedFeatures() {
+    if (typeof window !== 'undefined') {
+      this.advancedFeatures = localStorage.getItem('app_advanced_features') === 'true';
+    }
+  }
+
+  setAdvancedFeatures(enabled: boolean) {
+    this.advancedFeatures = enabled;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('app_advanced_features', String(enabled));
     }
   }
 

@@ -567,14 +567,14 @@
       ]}
       bind:activeTab={activeTab}
     />
-    {#if aiStore.enabled && !showAiAssistant}
+    {#if uiStore.advancedFeatures && aiStore.enabled && !showAiAssistant}
       <Button variant="ghost" size="sm" onclick={() => showAiAssistant = true} title="Open the AI terminal assistant">
         <Sparkles size={14} style="color: var(--color-accent);" /> AI command
       </Button>
     {/if}
   </PageHeader>
 
-  {#if aiStore.enabled && showAiAssistant}
+  {#if uiStore.advancedFeatures && aiStore.enabled && showAiAssistant}
     <section class="ai-card">
       <div class="ai-head">
         <div class="ai-title">

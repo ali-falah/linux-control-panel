@@ -827,7 +827,7 @@
   }
 
   onMount(() => {
-    aiStore.checkOllamaStatus();
+    if (aiStore.autoCheckOllama) aiStore.checkOllamaStatus();
   });
 </script>
 
@@ -1163,7 +1163,7 @@
                       {/if}
                     {/if}
 
-                    {#if aiStore.enabled}
+                    {#if uiStore.advancedFeatures && aiStore.enabled}
                       <Button
                         variant="outline"
                         size="sm"

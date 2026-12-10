@@ -560,7 +560,7 @@
         <Badge variant="muted">Stopped</Badge>
       {/if}
     {/if}
-    {#if aiStore.enabled}
+    {#if uiStore.advancedFeatures && aiStore.enabled}
       <Button variant="outline" size="sm" onclick={() => (showAiPromptBox = !showAiPromptBox)} title="Generate a firewalld rule with AI">
         <Sparkles size={14} color="var(--color-accent)" /> AI rule
       </Button>
@@ -579,7 +579,7 @@
     {/if}
   </PageHeader>
 
-  {#if showAiPromptBox}
+  {#if uiStore.advancedFeatures && showAiPromptBox}
     <section class="fw-card ai-card">
       <div class="ai-head">
         <div>

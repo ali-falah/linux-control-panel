@@ -379,6 +379,11 @@ export class AiStore {
     this.loadSettings();
   }
 
+  /** Automatic Ollama probing is allowed only with Advanced features + AI both on. */
+  get autoCheckOllama(): boolean {
+    return uiStore.advancedFeatures && this.enabled;
+  }
+
   async loadSettings() {
     try {
       const cfg = await invoke<AiSettingsConfig>('ai_load_settings');
@@ -394,7 +399,7 @@ export class AiStore {
     } catch (e) {
       console.warn('Failed to load persistent AI settings:', e);
     }
-    this.checkOllamaStatus();
+    if (this.autoCheckOllama) this.checkOllamaStatus();
   }
 
   async saveSettings() {
@@ -410,7 +415,7 @@ export class AiStore {
     try {
       await invoke('ai_save_settings', { settings: payload });
       uiStore.addToast('AI settings saved successfully', 'success');
-      this.checkOllamaStatus();
+      if (this.autoCheckOllama) this.checkOllamaStatus();
     } catch (e: any) {
       uiStore.addToast(`Failed to save AI settings: ${e}`, 'error');
     }
@@ -451,7 +456,12 @@ export class AiStore {
   // ── Task Handlers ─────────────────────────────────────────────────────────
 
   async explainFinding(finding: SecurityFindingInput) {
-    this.activeFinding = finding;
+    const safeFinding: SecurityFindingInput = {
+      ...finding,
+      description: redactSensitiveData(finding.description),
+      current_value: redactSensitiveData(finding.current_value),
+    };
+    this.activeFinding = safeFinding;
     this.findingResult = null;
     this.analysisError = null;
     this.analyzing = true;
@@ -459,7 +469,7 @@ export class AiStore {
 
     try {
       const res = await invoke<AiAdvisorResponse>('ai_explain_security_finding', {
-        finding,
+        finding: safeFinding,
         settings: this.getSettingsPayload(),
       });
       this.findingResult = res;

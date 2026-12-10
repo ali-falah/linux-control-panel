@@ -18,7 +18,6 @@ import {
   Terminal,
   Database
 } from '@lucide/svelte';
-import type { TabId } from '../stores/ui.svelte.ts';
 
 /**
  * Breadcrumb labels for every module. Shared by PageHeader and the title bar so
@@ -47,6 +46,24 @@ export const TAB_INFO: Record<string, { label: string; icon: any }> = {
   'ssh-cert-manager': { label: 'SSH & SSL Vault', icon: KeyRound },
 };
 
-export function getTabLabel(tab: TabId): string {
-  return TAB_INFO[tab]?.label ?? tab;
+/**
+ * Features hidden from navigation and quick search until Advanced features is
+ * enabled. `Sidebar` matches tab ids, `GlobalSearchModal` matches tab ids and
+ * standalone search-entry ids — the list lives only here.
+ */
+export const ADVANCED_ONLY_IDS: readonly string[] = [
+  'nginx-manager',
+  'pm2-manager',
+  'hosts-manager',
+  'ssh-cert-manager',
+  'security-auditor',
+  'cron-manager',
+  'env-manager',
+  'shell-env',
+  'copr-browser', // standalone page only; the Repo Manager subtab stays visible
+  'tab-services-boot-analyzer',
+];
+
+export function isAdvancedOnly(id: string | undefined | null): boolean {
+  return !!id && ADVANCED_ONLY_IDS.includes(id);
 }

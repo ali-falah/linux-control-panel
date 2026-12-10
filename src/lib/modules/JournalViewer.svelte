@@ -1531,7 +1531,7 @@
                       >
                         <Copy size={11} />
                       </button>
-                      {#if aiStore.enabled}
+                      {#if uiStore.advancedFeatures && aiStore.enabled}
                         <button
                           type="button"
                           class="btn btn-outline btn-sm"
@@ -1962,7 +1962,7 @@
               <Terminal size={12} /> Filter by PID ({selectedLog._PID})
             </button>
           {/if}
-          {#if aiStore.enabled && selectedLog.MESSAGE}
+          {#if uiStore.advancedFeatures && aiStore.enabled && selectedLog.MESSAGE}
             <button
               type="button"
               class="drawer-action-btn ai-btn"

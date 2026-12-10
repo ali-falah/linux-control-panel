@@ -19,6 +19,7 @@
     uiStore.initTheme();
     uiStore.initOled();
     uiStore.initDrawerDock();
+    uiStore.initAdvancedFeatures();
     uiStore.initTableDensity();
     uiStore.initSearchHistory();
     uiStore.initVisibilityListener();

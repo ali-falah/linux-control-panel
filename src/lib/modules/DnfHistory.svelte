@@ -1156,7 +1156,7 @@
                   <Ban size={13} /> Stop watching
                 </Button>
               {:else}
-                {#if aiStore.enabled}
+                {#if uiStore.advancedFeatures && aiStore.enabled}
                   <Button variant="outline" size="sm" onclick={() => aiStore.explainDnfConflict(terminalLines())} title="Analyze upgrade errors with AI">
                     <Sparkles size={13} style="color:var(--color-accent);" /> AI Explain Conflict
                   </Button>

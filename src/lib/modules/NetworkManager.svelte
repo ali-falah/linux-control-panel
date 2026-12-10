@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { 
-    Activity, Wifi, Globe, RefreshCw, Server, Hash, Network, Plus, ArrowLeft, Save, Trash2,
+    Activity, Globe, RefreshCw, Server, Hash, Network, Plus, ArrowLeft, Save, Trash2,
     Play, Square, FileUp, ShieldCheck, ShieldAlert, Key, Link, AlertTriangle, CheckCircle2,
     XCircle, Info, Sliders, Zap, Check, Copy, Sparkles, Cpu, Laptop, Radio, ExternalLink,
     AlertCircle, CornerDownRight, CheckCheck, HelpCircle, MoreHorizontal, Power, Pencil, Search
@@ -51,12 +51,12 @@
   let connectionStatusFilter = $state<'all' | 'active' | 'inactive'>('all');
   let interfaceFilter = $state('');
   let connectionBusyUuid = $state<string | null>(null);
-  let activeTab = $state<'interfaces' | 'dns' | 'connections' | 'vpn' | 'speedtest'>(
-    uiStore.targetSubTab && ['interfaces', 'dns', 'connections', 'vpn', 'speedtest'].includes(uiStore.targetSubTab)
+  let activeTab = $state<'interfaces' | 'dns' | 'connections' | 'vpn'>(
+    uiStore.targetSubTab && ['interfaces', 'dns', 'connections', 'vpn'].includes(uiStore.targetSubTab)
       ? (uiStore.targetSubTab as any)
       : 'interfaces'
   );
-  if (uiStore.targetSubTab && ['interfaces', 'dns', 'connections', 'vpn', 'speedtest'].includes(uiStore.targetSubTab)) {
+  if (uiStore.targetSubTab && ['interfaces', 'dns', 'connections', 'vpn'].includes(uiStore.targetSubTab)) {
     uiStore.targetSubTab = null;
   }
   
@@ -256,14 +256,6 @@
     }
   }
   
-  // Speed Test States
-  let isTestingSpeed = $state(false);
-  let speedProgress = $state(''); // 'ping' | 'download' | 'upload' | 'done' | ''
-  let speedPing = $state<number | null>(null);
-  let speedDownload = $state<number | null>(null);
-  let speedUpload = $state<number | null>(null);
-  let speedTestError = $state('');
-
   // ─── Real-Time Network & Subnet Calculations (Svelte 5 Reactive Runes) ───────
 
   function splitAddressParts(raw: string): string[] {
@@ -890,33 +882,6 @@
     }
   }
 
-  async function runSpeedTest() {
-    isTestingSpeed = true;
-    speedTestError = '';
-    speedPing = null;
-    speedDownload = null;
-    speedUpload = null;
-    
-    try {
-      speedProgress = 'ping';
-      speedPing = await invoke<number>('network_test_ping');
-      
-      speedProgress = 'download';
-      speedDownload = await invoke<number>('network_test_download');
-      
-      speedProgress = 'upload';
-      speedUpload = await invoke<number>('network_test_upload');
-      
-      speedProgress = 'done';
-    } catch (e) {
-      console.error(e);
-      speedTestError = String(e);
-      speedProgress = '';
-    } finally {
-      isTestingSpeed = false;
-    }
-  }
-
   onMount(() => {
     void loadData();
     const unregister = uiStore.registerLeaveGuard(() => editorDirty);
@@ -1402,9 +1367,6 @@
         <button class="tab-btn { activeTab === 'dns' ? 'active' : '' }" onclick={() => activeTab = 'dns'}>
           <Globe size={14} style="margin-right:6px" /> Global DNS
         </button>
-        <button class="tab-btn { activeTab === 'speedtest' ? 'active' : '' }" onclick={() => activeTab = 'speedtest'}>
-          <Wifi size={14} style="margin-right:6px" /> Speed Test
-        </button>
       </div>
 
       <div class="tab-actions">
@@ -1739,76 +1701,6 @@
               {/each}
             </div>
           {/if}
-        </div>
-      {:else if activeTab === 'speedtest'}
-        <div class="card" style="display:flex; flex-direction:column; align-items:center; gap:24px; padding:32px;">
-          <h3 style="margin:0; color:var(--color-text-primary); font-size:18px; text-align:center;">Network Speed Test</h3>
-          <p style="margin:0; font-size:13px; color:var(--color-text-secondary); text-align:center; max-width:480px;">
-            Measure latency, download speed, and upload speed against Cloudflare's public speed endpoint.
-            The test downloads 5 MB and uploads 2 MB of data.
-          </p>
-          
-          {#if speedTestError}
-            <div style="color:var(--color-error); background:rgba(255,71,87,0.1); border:1px solid var(--color-error); padding:12px 16px; border-radius:6px; font-size:13px; text-align:center; width:100%; max-width:480px;">
-              Error: {speedTestError}
-            </div>
-          {/if}
-          
-          <div style="display:flex; justify-content:center; align-items:center; position:relative; width:220px; height:220px; border-radius:50%; background: radial-gradient(circle, var(--color-bg-raised) 60%, rgba(0,0,0,0.3) 100%); border:4px solid var(--color-border); margin:12px 0; box-shadow:0 10px 30px rgba(0,0,0,0.3);">
-            <div style="text-align:center; z-index:2; display:flex; flex-direction:column; align-items:center; gap:6px;">
-              {#if isTestingSpeed}
-                <RefreshCw size={36} class="animate-spin-slow" style="color:var(--color-accent); margin-bottom:8px;" />
-                <span style="font-size:12px; font-weight:700; text-transform:uppercase; color:var(--color-text-muted); letter-spacing:1px;">
-                  {#if speedProgress === 'ping'}
-                    Checking Latency
-                  {:else if speedProgress === 'download'}
-                    Testing Download
-                  {:else}
-                    Testing Upload
-                  {/if}
-                </span>
-              {:else if speedDownload !== null}
-                <span style="font-size:38px; font-weight:800; color:var(--color-text-primary); font-family:var(--font-mono); line-height:1;">
-                  {speedDownload.toFixed(1)}
-                </span>
-                <span style="font-size:11px; font-weight:700; color:var(--color-accent); letter-spacing:1px; text-transform:uppercase;">
-                  Mbps Download
-                </span>
-              {:else}
-                <Wifi size={36} style="color:var(--color-text-muted); margin-bottom:8px;" />
-                <span style="font-size:12px; font-weight:600; color:var(--color-text-secondary);">Ready</span>
-              {/if}
-            </div>
-            
-            {#if isTestingSpeed}
-              <div style="position:absolute; top:-4px; left:-4px; right:-4px; bottom:-4px; border-radius:50%; border:4px solid transparent; border-top-color:var(--color-accent); animation: spin 1.5s linear infinite;"></div>
-            {/if}
-          </div>
-          
-          <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:16px; width:100%; max-width:540px; margin-top:8px;">
-            <div class="card" style="display:flex; flex-direction:column; align-items:center; padding:16px 12px; gap:6px; background:rgba(255,255,255,0.02); text-align:center;">
-              <span style="font-size:11px; font-weight:600; color:var(--color-text-muted); text-transform:uppercase;">Latency</span>
-              <strong style="font-size:18px; color:var(--color-text-primary); font-family:var(--font-mono);">
-                {speedPing !== null ? speedPing.toFixed(0) + ' ms' : '—'}
-              </strong>
-            </div>
-            <div class="card" style="display:flex; flex-direction:column; align-items:center; padding:16px 12px; gap:6px; background:rgba(255,255,255,0.02); text-align:center;">
-              <span style="font-size:11px; font-weight:600; color:var(--color-text-muted); text-transform:uppercase;">Download</span>
-              <strong style="font-size:18px; color:var(--color-text-primary); font-family:var(--font-mono);">
-                {speedDownload !== null ? speedDownload.toFixed(1) + ' Mbps' : '—'}
-              </strong>
-            </div>
-            <div class="card" style="display:flex; flex-direction:column; align-items:center; padding:16px 12px; gap:6px; background:rgba(255,255,255,0.02); text-align:center;">
-              <span style="font-size:11px; font-weight:600; color:var(--color-text-muted); text-transform:uppercase;">Upload</span>
-              <strong style="font-size:18px; color:var(--color-text-primary); font-family:var(--font-mono);">
-                {speedUpload !== null ? speedUpload.toFixed(1) + ' Mbps' : '—'}
-              </strong>
-            </div>
-          </div>
-          
-          <Button variant="primary" class="" style="width:100%; max-width:240px; margin-top:8px; display:flex; align-items:center; justify-content:center; gap:8px;" disabled={isTestingSpeed} onclick={runSpeedTest}>
-            <Play size={14} /> {isTestingSpeed ? 'Testing...' : 'Start Speed Test'}
-          </Button>
         </div>
       {:else if activeTab === 'dns'}
         <div class="card" style="display:flex; flex-direction:column; height: 100%;">

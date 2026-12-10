@@ -67,15 +67,17 @@
       draftApiKey = aiStore.apiKey;
       draftCloudModel = aiStore.cloudModel;
       testStatus = null;
-      aiStore.checkOllamaStatus().then(() => {
-        if (aiStore.availableModels.length > 0) {
-          if (aiStore.availableModels.includes('llama3.2:1b') && (!draftOllamaModel || draftOllamaModel === 'qwen2.5:1.5b')) {
-            draftOllamaModel = 'llama3.2:1b';
-          } else if (!aiStore.availableModels.includes(draftOllamaModel)) {
-            draftOllamaModel = aiStore.availableModels[0];
+      if (aiStore.autoCheckOllama) {
+        aiStore.checkOllamaStatus().then(() => {
+          if (aiStore.availableModels.length > 0) {
+            if (aiStore.availableModels.includes('llama3.2:1b') && (!draftOllamaModel || draftOllamaModel === 'qwen2.5:1.5b')) {
+              draftOllamaModel = 'llama3.2:1b';
+            } else if (!aiStore.availableModels.includes(draftOllamaModel)) {
+              draftOllamaModel = aiStore.availableModels[0];
+            }
           }
-        }
-      });
+        });
+      }
     }
   });
 
@@ -184,20 +186,22 @@
             <span class="nav-label">Appearance</span>
           </button>
 
-          <button
-            type="button"
-            class="nav-tab-btn"
-            class:active={activeCategoryTab === 'ai'}
-            onclick={() => activeCategoryTab = 'ai'}
-          >
-            <Bot size={16} />
-            <span class="nav-label">AI Engine</span>
-            {#if !aiStore.enabled}
-              <span class="nav-badge muted">Off</span>
-            {:else}
-              <span class="nav-badge active">On</span>
-            {/if}
-          </button>
+          {#if uiStore.advancedFeatures}
+            <button
+              type="button"
+              class="nav-tab-btn"
+              class:active={activeCategoryTab === 'ai'}
+              onclick={() => activeCategoryTab = 'ai'}
+            >
+              <Bot size={16} />
+              <span class="nav-label">AI Engine</span>
+              {#if !aiStore.enabled}
+                <span class="nav-badge muted">Off</span>
+              {:else}
+                <span class="nav-badge active">On</span>
+              {/if}
+            </button>
+          {/if}
 
           <button
             type="button"
@@ -222,7 +226,7 @@
           <h3 class="pane-section-title">
             {#if activeCategoryTab === 'appearance'}
               Appearance &amp; Theme
-            {:else if activeCategoryTab === 'ai'}
+            {:else if activeCategoryTab === 'ai' && uiStore.advancedFeatures}
               AI Engine &amp; Assistant
             {:else}
               System Preferences
@@ -399,7 +403,7 @@
             </div>
 
           <!-- ── TAB 2: AI ASSISTANT & ENGINE ────────────────────────────── -->
-          {:else if activeCategoryTab === 'ai'}
+          {:else if activeCategoryTab === 'ai' && uiStore.advancedFeatures}
             <div class="settings-section">
               <!-- Master AI Enable Card -->
               <div 
@@ -634,6 +638,23 @@
               <div class="pref-list">
                 <div class="pref-item">
                   <div class="pref-icon-info">
+                    <Sliders size={18} class="pref-icon" />
+                    <div>
+                      <div class="pref-title">Advanced Features</div>
+                      <div class="pref-sub">Show Nginx, PM2, Hosts, SSH &amp; SSL Vault, Security Auditor, Scheduled Tasks, Environment, Shell Environment, Boot Analyzer, COPR Browser, and AI tools</div>
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={uiStore.advancedFeatures}
+                    onToggle={(v) => {
+                      uiStore.setAdvancedFeatures(v);
+                      if (!v && activeCategoryTab === 'ai') activeCategoryTab = 'system';
+                    }}
+                  />
+                </div>
+
+                <div class="pref-item">
+                  <div class="pref-icon-info">
                     <Bell size={18} class="pref-icon" />
                     <div>
                       <div class="pref-title">Toast Notifications</div>
@@ -643,26 +664,28 @@
                   <span class="badge badge-success">Enabled</span>
                 </div>
 
-                <div class="pref-item">
-                  <div class="pref-icon-info">
-                    <Key size={18} class="pref-icon" />
-                    <div>
-                      <div class="pref-title">AI Engine</div>
-                      <div class="pref-sub">Provider, model, and API key are managed in the AI Engine tab</div>
+                {#if uiStore.advancedFeatures}
+                  <div class="pref-item">
+                    <div class="pref-icon-info">
+                      <Key size={18} class="pref-icon" />
+                      <div>
+                        <div class="pref-title">AI Engine</div>
+                        <div class="pref-sub">Provider, model, and API key are managed in the AI Engine tab</div>
+                      </div>
+                    </div>
+                    <div class="pref-action">
+                      <button
+                        type="button"
+                        class="btn btn-secondary btn-sm"
+                        onclick={() => activeCategoryTab = 'ai'}
+                        title="Open AI Engine settings"
+                      >
+                        <Sparkles size={13} />
+                        <span>AI Settings</span>
+                      </button>
                     </div>
                   </div>
-                  <div class="pref-action">
-                    <button
-                      type="button"
-                      class="btn btn-secondary btn-sm"
-                      onclick={() => activeCategoryTab = 'ai'}
-                      title="Open AI Engine settings"
-                    >
-                      <Sparkles size={13} />
-                      <span>AI Settings</span>
-                    </button>
-                  </div>
-                </div>
+                {/if}
               </div>
             </div>
           {/if}

@@ -2018,14 +2018,14 @@
         {/if}
       </div>
     {/if}
-    {#if aiStore.enabled && installInfo?.installed}
+    {#if uiStore.advancedFeatures && aiStore.enabled && installInfo?.installed}
       <Button variant="outline" size="sm" onclick={() => showAiNginxPromptBox = !showAiNginxPromptBox} title="Generate NGINX configuration block with AI">
         <Sparkles size={14} style="color:var(--color-accent);" /> AI Config Generator
       </Button>
     {/if}
   </PageHeader>
 
-  {#if showAiNginxPromptBox}
+  {#if uiStore.advancedFeatures && showAiNginxPromptBox}
     <div style="margin: 0 0 16px 0; padding: 14px 16px; background: rgba(0,218,243,0.06); border: 1px solid rgba(0,218,243,0.2); border-radius: 10px; display: flex; flex-direction: column; gap: 10px;">
       <div style="display: flex; align-items: center; justify-content: space-between;">
         <span style="font-size: 13px; font-weight: 600; color: var(--color-text-primary); display: flex; align-items: center; gap: 6px;">

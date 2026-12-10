@@ -806,8 +806,9 @@ pub async fn nginx_toggle_site(name: String, enable: bool) -> Result<NginxTestRe
     let test = run_nginx_test().await;
 
     if !test.passed {
-        // Revert — the same operations in reverse, best-effort like the old
-        // fire-and-forget pkexec invocations
+        // Revert — the same operations in reverse, best-effort through the
+        // validated privileged helper route; a failed revert must not mask
+        // the original test failure
         if enable {
             if tokio::fs::symlink_metadata(&symlink_path).await.is_ok() {
                 let _ = nginx_unlink_site_as_root(&symlink_path).await;
