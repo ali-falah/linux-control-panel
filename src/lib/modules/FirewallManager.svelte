@@ -549,7 +549,7 @@
 </script>
 
 <div class="module-page firewall-page">
-  <PageHeader title="Firewall Manager" subtitle="Manage zones, services, ports, and interface bindings" icon={Shield}>
+  <PageHeader title="Firewall Manager" subtitle="Manage zones, services, ports, and interface bindings">
     {#if firewallState}
       <Badge variant={isUfw ? 'warning' : 'info'}>{isUfw ? 'UFW' : 'firewalld'}</Badge>
       {#if firewallState.is_panic}

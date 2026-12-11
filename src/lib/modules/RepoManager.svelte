@@ -10,7 +10,7 @@
   import EmptyState from '../components/ui/EmptyState.svelte';
 
   import { invoke } from '@tauri-apps/api/core';
-  import { RefreshCw, Plus, Database, Settings, Activity, ShieldAlert, AlertTriangle, CheckCircle2, Trash2, Zap, FileX, Power } from '@lucide/svelte';
+  import { RefreshCw, Plus, Database, Settings, Activity, ShieldAlert, AlertTriangle, CheckCircle2, Trash2, Zap, FileX, Power, Package } from '@lucide/svelte';
   import { uiStore } from '../stores/ui.svelte.ts';
   import { statusStore } from '../stores/status.svelte.ts';
   import PageHeader from '../components/PageHeader.svelte';
@@ -34,6 +34,16 @@
     priority: number | null;
     /** dnf5 reports this repo from a package-owned directory; the file is read-only. */
     system_owned: boolean;
+    origin: 'distribution' | 'third-party' | 'user';
+    deletable: boolean;
+    delete_block_reason: string | null;
+    /** RPM/dpkg package that installed this repo file, when one owns it. */
+    package_owner: string | null;
+  }
+
+  interface BulkDisableResult {
+    disabled: number;
+    failures: string[];
   }
 
   interface SpeedResult {
@@ -94,7 +104,7 @@
     repoMenu = { open: true, x: event.clientX, y: event.clientY, repo };
   }
 
-  const repoContextItems = $derived.by((): ContextMenuItem[] => {
+  const repoContextItems = $derived.by((): (ContextMenuItem & { title?: string })[] => {
     const repo = repoMenu.repo;
     if (!repo) return [];
     return [
@@ -120,9 +130,19 @@
         label: 'Delete Repository',
         icon: Trash2,
         danger: true,
-        disabled: repo.system_owned,
+        disabled: !repo.deletable,
+        title: deleteBlockReason(repo),
         action: () => confirmDeleteRepo(repo),
       },
+      ...(ownerPackageRemovable(repo)
+        ? [{
+            label: ownerPackageActionLabel,
+            icon: Package,
+            danger: true,
+            title: ownerPackageTip(repo.package_owner!),
+            action: () => confirmRemoveOwnerPackage(repo),
+          }]
+        : []),
     ];
   });
 
@@ -145,13 +165,66 @@
   let testingSpeeds = $state(false);
   let speedResults = $state<SpeedResult[]>([]);
 
+  // repo_id is the primary key; when both sides carry a file path they must
+  // agree too, so a filename-derived id cannot borrow another repo's badge.
+  function diagnosticMatchesRepo(d: RepoDiagnostic, repo: { id: string; file_path: string }): boolean {
+    return d.repo_id === repo.id && (!d.file_path || !repo.file_path || d.file_path === repo.file_path);
+  }
+
   function getDiagnosticForRepo(repoId: string, filePath: string): RepoDiagnostic | undefined {
-    return diagnostics.find(d => 
-      d.repo_id === repoId || 
-      d.file_path === filePath ||
-      (Boolean(filePath) && Boolean(d.file_path) && (d.file_path.endsWith('/' + repoId) || filePath.endsWith('/' + d.repo_id)))
+    return diagnostics.find(d => diagnosticMatchesRepo(d, { id: repoId, file_path: filePath }));
+  }
+
+  function syncDiagnosticEnabled(repo: RepoEntry, enabled: boolean) {
+    diagnostics = diagnostics.map(d =>
+      diagnosticMatchesRepo(d, repo) ? { ...d, enabled } : d
     );
   }
+
+  function originBadge(repo: RepoEntry): { text: string; variant: 'outline' | 'warning' | 'info'; title: string } {
+    if (repo.origin === 'distribution') {
+      return {
+        text: 'System',
+        variant: 'outline',
+        title: 'Provided by your distribution — the file is read-only, but the repository can still be enabled or disabled',
+      };
+    }
+    if (repo.origin === 'third-party') {
+      return {
+        text: 'Third-party',
+        variant: 'warning',
+        title: 'Added by a third-party package (for example Google Chrome), not by your distribution',
+      };
+    }
+    return {
+      text: 'User',
+      variant: 'info',
+      title: 'Added by a user on this machine',
+    };
+  }
+
+  function deleteBlockReason(repo: { delete_block_reason: string | null }): string {
+    return repo.delete_block_reason || 'This repository cannot be deleted';
+  }
+
+  const ownerPackageActionLabel = 'Remove owning package…';
+
+  // The safe alternative to a blocked Delete: the file belongs to an installed
+  // package, so removing that package is the only supported way to remove it.
+  function ownerPackageRemovable(repo: RepoEntry): boolean {
+    return repo.package_owner !== null && !repo.deletable;
+  }
+
+  function ownerPackageTip(packageName: string): string {
+    return `Remove the "${packageName}" package — this also removes this repository and may remove other packages`;
+  }
+
+  const repoMenuBadge = $derived.by(() => {
+    const repo = repoMenu.repo;
+    if (!repo) return undefined;
+    const badge = originBadge(repo);
+    return { text: badge.text, variant: badge.variant === 'outline' ? ('info' as const) : badge.variant };
+  });
 
   /** Host part of whichever URL dnf5 reports, for the compact Source column. */
   function repoSource(repo: RepoEntry): { label: string; full: string } {
@@ -164,17 +237,17 @@
     }
   }
 
-  const deadReposCount = $derived(
-    diagnostics.filter(d => d.status === 'unreachable' || d.status === 'corrupted' || d.status === 'empty').length
+  const unreachableReposCount = $derived(
+    diagnostics.filter(d => d.status === 'unreachable' && d.enabled).length
   );
   const activeDeadReposCount = $derived(
     diagnostics.filter(d => (d.status === 'unreachable' || d.status === 'corrupted' || d.status === 'empty') && d.enabled).length
   );
   const slowReposCount = $derived(
-    diagnostics.filter(d => d.status === 'slow').length
+    diagnostics.filter(d => d.status === 'slow' && d.enabled).length
   );
   const issueCount = $derived(
-    diagnostics.filter(d => d.status !== 'healthy' && d.status !== 'disabled').length
+    diagnostics.filter(d => d.enabled && d.status !== 'healthy' && d.status !== 'disabled').length
   );
 
   function matchesStatus(repo: RepoEntry, status: 'all' | 'enabled' | 'disabled' | 'errors'): boolean {
@@ -285,8 +358,10 @@
     statusStore.setBusy('Validating & probing all DNF repository mirrors...');
     try {
       diagnostics = await invoke<RepoDiagnostic[]>('validate_all_repos');
-      const issues = diagnostics.filter(d => d.status !== 'healthy' && d.status !== 'disabled').length;
-      if (issues > 0) {
+      const issues = diagnostics.filter(d => d.enabled && d.status !== 'healthy' && d.status !== 'disabled').length;
+      if (diagnostics.length === 0) {
+        uiStore.addToast('Validation is not supported on this host', 'warning');
+      } else if (issues > 0) {
         uiStore.addToast(`Diagnostics complete: Found ${issues} problematic repo(s) (slow, corrupted, or 404).`, 'warning');
       } else {
         uiStore.addToast(`All active repositories tested healthy and responsive!`, 'success');
@@ -325,6 +400,7 @@
       }
       repo.enabled = newEnabled;
       repos = [...repos]; // trigger reactivity
+      syncDiagnosticEnabled(repo, newEnabled);
       uiStore.addToast(
         `Repo "${repo.name}" ${newEnabled ? 'enabled' : 'disabled'}`,
         'success'
@@ -350,6 +426,7 @@
       });
       repo.enabled = newEnabled;
       repos = [...repos]; // trigger reactivity
+      syncDiagnosticEnabled(repo, newEnabled);
       uiStore.addToast(
         `Repo "${repo.name}" ${newEnabled ? 'enabled' : 'disabled'}`,
         'success'
@@ -371,9 +448,9 @@
     }
   }
 
-  async function confirmDeleteRepo(repo: { id: string; file_path: string; name?: string; system_owned?: boolean }) {
+  async function confirmDeleteRepo(repo: RepoEntry) {
     const displayName = repo.name || repo.id;
-    if (repo.system_owned) return;
+    if (!repo.deletable) return;
     // The backend always answers the unconfirmed call with a preview and never
     // changes anything; the answer also says when this would leave no enabled
     // repo system-wide.
@@ -412,13 +489,60 @@
       uiStore.addToast(`Repository "${displayName}" deleted successfully`, 'success');
       await loadRepos();
       if (diagnostics.length > 0) {
-        diagnostics = diagnostics.filter(d => !(d.repo_id === repo.id && d.file_path === repo.file_path));
+        diagnostics = diagnostics.filter(d => !diagnosticMatchesRepo(d, repo));
       }
       if (editOpen && selectedRepo?.id === repo.id) {
         editOpen = false;
       }
     } catch (e) {
       uiStore.addToast(`Failed to delete repo: ${e}`, 'error');
+    } finally {
+      statusStore.clearBusy();
+    }
+  }
+
+  async function confirmRemoveOwnerPackage(repo: RepoEntry) {
+    const packageName = repo.package_owner;
+    if (!packageName || !ownerPackageRemovable(repo)) return;
+    statusStore.setBusy(`Preparing to remove package ${packageName}…`);
+    try {
+      // The preview is read-only. Its exact text is passed back unchanged so
+      // the backend can verify the user approved the transaction it showed.
+      const preview: string = await invoke('repo_owner_package_removal_preview', { packageName });
+      const displayName = repo.name || repo.id;
+      uiStore.confirm(
+        `Remove owning package "${packageName}"?`,
+        `Removing the package "${packageName}" removes the repository "${displayName}" and may remove other packages. Review the full transaction preview below — this requires root privilege and cannot be undone.\n\n${preview}`,
+        () => removeOwnerPackageConfirmed(repo, packageName, preview),
+        true
+      );
+    } catch (e) {
+      uiStore.handleError(e, `Failed to preview removal of package ${packageName}`);
+    } finally {
+      statusStore.clearBusy();
+    }
+  }
+
+  async function removeOwnerPackageConfirmed(repo: RepoEntry, packageName: string, preview: string) {
+    statusStore.setBusy(`Removing package ${packageName}…`);
+    try {
+      await invoke('repo_remove_owner_package', {
+        packageName,
+        repoId: repo.id,
+        filePath: repo.file_path,
+        expectedPreview: preview,
+      });
+      uiStore.addToast(`Package "${packageName}" removed successfully — its repository was removed too`, 'success');
+      await loadRepos();
+      if (diagnostics.length > 0) {
+        diagnostics = diagnostics.filter(d => !diagnosticMatchesRepo(d, repo));
+      }
+      if (editOpen && selectedRepo?.id === repo.id) {
+        editOpen = false;
+      }
+      await runDiagnostics();
+    } catch (e) {
+      uiStore.handleError(e, `Failed to remove package ${packageName}`);
     } finally {
       statusStore.clearBusy();
     }
@@ -438,8 +562,15 @@
         statusStore.setBusy(`Disabling ${dead.length} dead repositories...`);
         try {
           const targets = dead.map(d => [d.repo_id, d.file_path]);
-          const disabledCount = await invoke<number>('bulk_disable_repos', { repoTargets: targets });
-          uiStore.addToast(`Successfully disabled ${disabledCount} dead repositories!`, 'success');
+          const result = await invoke<BulkDisableResult>('bulk_disable_repos', { repoTargets: targets });
+          if (result.failures.length > 0) {
+            uiStore.addToast(
+              `Disabled ${result.disabled} dead repositories; ${result.failures.length} failed: ${result.failures.join(', ')}`,
+              'warning'
+            );
+          } else {
+            uiStore.addToast(`Successfully disabled ${result.disabled} dead repositories!`, 'success');
+          }
           await loadRepos();
           await runDiagnostics();
         } catch (e) {
@@ -615,7 +746,7 @@
   <PageHeader
     title="Repo Manager"
     subtitle="Repositories dnf5 uses — enable, disable and health-check them"
-    icon={Database}
+   
   >
     <div style="display:flex; align-items:center; gap:10px; flex-wrap: wrap;">
       <TabGroup
@@ -680,7 +811,7 @@
       <AlertTriangle size={15} />
       <strong>{issueCount} repositories need attention</strong>
       <span class="diagnostics-detail">
-        {#if deadReposCount > 0}{deadReposCount} unreachable{/if}{#if deadReposCount > 0 && slowReposCount > 0} · {/if}{#if slowReposCount > 0}{slowReposCount} slow{/if}
+        {#if unreachableReposCount > 0}{unreachableReposCount} unreachable{/if}{#if unreachableReposCount > 0 && slowReposCount > 0} · {/if}{#if slowReposCount > 0}{slowReposCount} slow{/if}
       </span>
       <div class="diagnostics-actions">
         {#if activeDeadReposCount > 0}
@@ -815,18 +946,14 @@
           {#each visibleRepos as repo (repo.id)}
             {@const diag = getDiagnosticForRepo(repo.id, repo.file_path)}
             {@const source = repoSource(repo)}
+            {@const origin = originBadge(repo)}
             <tr oncontextmenu={(event) => openRepoContextMenu(event, repo)}>
               <td>
                 <div class="repo-name" class:off={!repo.enabled} title={repo.name}>
                   <span class="repo-name-text">{repo.name}</span>
-                  {#if repo.system_owned}
-                    <Badge
-                      variant="outline"
-                      title="Provided by your distribution — the file is read-only, but the repository can still be enabled or disabled"
-                    >
-                      System
-                    </Badge>
-                  {/if}
+                  <Badge variant={origin.variant} title={origin.title}>
+                    {origin.text}
+                  </Badge>
                 </div>
                 <div class="repo-id" title={repo.file_path}>{repo.id}</div>
               </td>
@@ -894,12 +1021,22 @@
                     <button
                       class="menu-item"
                       style="color: var(--color-error);"
-                      onclick={() => !repo.system_owned && confirmDeleteRepo(repo)}
-                      disabled={repo.system_owned}
-                      title={repo.system_owned ? 'This file belongs to your distribution and cannot be deleted here' : 'Delete this repository'}
+                      onclick={() => repo.deletable && confirmDeleteRepo(repo)}
+                      disabled={!repo.deletable}
+                      title={repo.deletable ? 'Delete this repository' : deleteBlockReason(repo)}
                     >
                       <Trash2 size={14} /> Delete Repository
                     </button>
+                    {#if ownerPackageRemovable(repo)}
+                      <button
+                        class="menu-item"
+                        style="color: var(--color-error);"
+                        onclick={() => confirmRemoveOwnerPackage(repo)}
+                        title={ownerPackageTip(repo.package_owner!)}
+                      >
+                        <Package size={14} /> {ownerPackageActionLabel}
+                      </button>
+                    {/if}
                   </KebabMenu>
                 </div>
               </td>
@@ -920,7 +1057,7 @@
   icon={Database}
   title={repoMenu.repo?.name ?? 'Repository'}
   subtitle={repoMenu.repo?.id ?? ''}
-  badge={repoMenu.repo?.system_owned ? { text: 'System', variant: 'info' } : undefined}
+  badge={repoMenuBadge}
   items={repoContextItems}
 />
 
@@ -983,14 +1120,23 @@
         variant="ghost"
         size="sm"
         style="color: var(--color-error);"
-        onclick={() => !selectedRepo!.system_owned && confirmDeleteRepo(selectedRepo!)}
-        disabled={selectedRepo.system_owned}
-        title={selectedRepo.system_owned
-          ? 'This file belongs to your distribution and cannot be deleted here'
-          : 'Delete this repository'}
+        onclick={() => selectedRepo!.deletable && confirmDeleteRepo(selectedRepo!)}
+        disabled={!selectedRepo.deletable}
+        title={selectedRepo.deletable ? 'Delete this repository' : deleteBlockReason(selectedRepo)}
       >
         <Trash2 size={14} /> Delete
       </Button>
+      {#if selectedRepo && ownerPackageRemovable(selectedRepo)}
+        <Button
+          variant="ghost"
+          size="sm"
+          style="color: var(--color-error);"
+          onclick={() => confirmRemoveOwnerPackage(selectedRepo!)}
+          title={ownerPackageTip(selectedRepo.package_owner!)}
+        >
+          <Package size={14} /> {ownerPackageActionLabel}
+        </Button>
+      {/if}
       <Button variant="outline" size="sm" onclick={() => (editOpen = false)} disabled={saving}>
         Cancel
       </Button>

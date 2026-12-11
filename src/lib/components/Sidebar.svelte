@@ -394,7 +394,6 @@
     transition: width 0.22s cubic-bezier(0.25, 1, 0.5, 1),
                 min-width 0.22s cubic-bezier(0.25, 1, 0.5, 1),
                 padding 0.22s cubic-bezier(0.25, 1, 0.5, 1);
-    will-change: width, min-width, padding;
     position: relative;
     z-index: 100;
     overflow: hidden;

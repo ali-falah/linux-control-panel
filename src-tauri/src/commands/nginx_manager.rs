@@ -24,6 +24,9 @@ pub struct NginxTestResult {
     pub passed: bool,
     pub output: String,
     pub timestamp: String,
+    /// The privileged call was refused because admin mode is off. The UI shows
+    /// its own state from this flag instead of matching the refusal message.
+    pub needs_admin: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +108,13 @@ async fn nginx_installed() -> bool {
     crate::binary_exists("nginx").await
 }
 
+/// Whether a refused privileged call was refused by the admin-mode gate. The
+/// gate is the only source of this message, so the classification stays next
+/// to it instead of in the UI.
+fn refused_by_admin_mode(error: &str) -> bool {
+    error == crate::utils::privilege::ADMIN_MODE_OFF_MESSAGE
+}
+
 async fn run_nginx_test() -> NginxTestResult {
     let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     // `nginx -t` needs root: it opens /var/log/nginx/error.log and /run/nginx.pid.
@@ -115,6 +125,7 @@ async fn run_nginx_test() -> NginxTestResult {
             passed: false,
             output: "nginx was not found on this system.".to_string(),
             timestamp,
+            needs_admin: false,
         };
     };
     let args = vec![String::from("-t")];
@@ -131,12 +142,14 @@ async fn run_nginx_test() -> NginxTestResult {
                 passed: o.status.success(),
                 output: combined,
                 timestamp,
+                needs_admin: false,
             }
         }
         Err(e) => NginxTestResult {
             passed: false,
             output: format!("Failed to run nginx -t: {e}"),
             timestamp,
+            needs_admin: refused_by_admin_mode(&e),
         },
     }
 }
@@ -2674,5 +2687,29 @@ mod nginx_layout_tests {
             error.contains(&format!("{NGINX_CONF_D}/example.com.conf.disabled")),
             "expanded archive path missing: {error}"
         );
+    }
+}
+
+#[cfg(test)]
+mod nginx_test_result_tests {
+    use super::refused_by_admin_mode;
+    use crate::utils::privilege::ADMIN_MODE_OFF_MESSAGE;
+
+    #[test]
+    fn only_the_admin_mode_gate_marks_the_result_as_needing_admin() {
+        assert!(
+            refused_by_admin_mode(ADMIN_MODE_OFF_MESSAGE),
+            "the gate's own refusal must set needs_admin"
+        );
+        for other in [
+            "Failed to start /usr/sbin/nginx with administrator rights: No such file or directory",
+            "The administrator helper is not installed; refusing to run a generic privileged program.",
+            "nginx: [emerg] unexpected \"}\" in /etc/nginx/nginx.conf:12",
+        ] {
+            assert!(
+                !refused_by_admin_mode(other),
+                "a failure that is not the admin-mode gate must not claim admin mode is off: {other}"
+            );
+        }
     }
 }

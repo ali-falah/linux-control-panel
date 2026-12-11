@@ -2,7 +2,6 @@ use std::fs;
 use std::path::PathBuf;
 pub mod utils;
 pub mod commands;
-pub mod error;
 
 use commands::{
     copr_browser::{disable_copr, enable_copr, search_copr, list_system_coprs},
@@ -28,7 +27,7 @@ use commands::{
     },
     flatpak_rpm::{detect_duplicates, list_flatpaks, list_rpms, preview_rpm_removal, remove_flatpak, remove_rpm},
     hosts_manager::{read_hosts, read_hosts_raw, preview_hosts, write_hosts},
-    repo_manager::{add_repo, list_repos, run_makecache, toggle_repo, save_repo_details, test_repo_mirror_speeds, validate_all_repos, delete_repo, clean_repo_cache, bulk_disable_repos},
+    repo_manager::{add_repo, list_repos, run_makecache, toggle_repo, save_repo_details, test_repo_mirror_speeds, validate_all_repos, delete_repo, clean_repo_cache, bulk_disable_repos, repo_owner_package_removal_preview, repo_remove_owner_package},
     service_manager::{
         get_service_logs, list_all_units, read_unit_file, read_unit_override, create_unit_file, unit_file_exists, unit_action, write_unit_file, unit_daemon_reload, get_boot_blame,
         get_boot_times, get_boot_critical_chain, get_unit_dependencies, get_services_status,
@@ -71,7 +70,7 @@ use commands::{
         network_get_vpn_profiles, network_import_vpn_profile, network_create_vpn_profile,
         network_test_ping, network_test_download, network_test_upload,
     },
-    device_manager::{device_get_all, device_get_all_detailed, device_get_smart_drives, device_get_smart_data, device_get_topology, device_trigger_self_test, device_get_pci_driver, device_set_module_state, device_reset_pci_driver},
+    device_manager::{device_get_all, device_get_all_detailed, device_get_smart_drives, device_get_smart_data, device_get_topology, device_trigger_self_test, device_get_pci_driver, device_set_module_state, device_reset_pci_driver, device_start_hotplug_monitor, device_stop_hotplug_monitor},
     app_manager::{
         list_desktop_apps, get_app_meta, get_app_metas, get_app_details, uninstall_app,
         get_flatpak_permissions, set_flatpak_permission, get_app_dependencies,
@@ -196,6 +195,8 @@ pub fn run() {
             delete_repo,
             clean_repo_cache,
             bulk_disable_repos,
+            repo_owner_package_removal_preview,
+            repo_remove_owner_package,
             // DNF History
             list_dnf_history,
             undo_transaction,
@@ -372,6 +373,8 @@ pub fn run() {
             device_get_pci_driver,
             device_set_module_state,
             device_reset_pci_driver,
+            device_start_hotplug_monitor,
+            device_stop_hotplug_monitor,
             // App Manager
             list_desktop_apps,
             get_app_meta,
@@ -552,7 +555,6 @@ pub fn run() {
                 std::process::exit(0);
             }
         })
-        .plugin(tauri_plugin_dialog::init())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

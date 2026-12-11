@@ -2,6 +2,11 @@ use crate::utils::privilege::ensure_safe_operand;
 use crate::utils::root_policy::{is_module_name, pci_slot_valid};
 use crate::utils::privilege::{run_privileged_output, RootAuth};
 use serde::Serialize;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 /// Run a read-only inspection tool and turn "binary missing" into an
 /// actionable message instead of a bare OS error.
@@ -336,6 +341,179 @@ fn parse_lsusb(output: &str) -> Vec<UsbDevice> {
     devices
 }
 
+// ─── Read-only device hotplug monitoring ─────────────────────────────────────
+
+/// The single live `udevadm monitor` child. Holding the child here makes
+/// repeated starts idempotent and lets stop kill the exact process it started.
+static HOTPLUG_MONITOR: Mutex<Option<tokio::process::Child>> = Mutex::new(None);
+
+/// Bumped on every start/stop under `HOTPLUG_MONITOR`'s lock, so the reader can
+/// tell a deliberate stop from the monitor process exiting on its own.
+static HOTPLUG_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The only fields the UI needs from a udev event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct HotplugEvent {
+    action: String,
+    subsystem: String,
+    devpath: String,
+}
+
+/// Parse a `udevadm monitor --property` stream. Each event is a block of
+/// `KEY=value` lines separated by blank lines (the `KERNEL[...]` header has no
+/// `=` and is ignored). Only the three recognised actions with a non-empty
+/// DEVPATH become events; fields udev did not send are never invented.
+fn parse_hotplug_events(output: &str) -> Vec<HotplugEvent> {
+    fn flush(block: &mut Vec<&str>, events: &mut Vec<HotplugEvent>) {
+        if block.is_empty() {
+            return;
+        }
+        let mut action = None;
+        let mut subsystem = String::new();
+        let mut devpath = String::new();
+        for line in block.drain(..) {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key.trim() {
+                "ACTION" => action = Some(value.trim().to_string()),
+                "SUBSYSTEM" => subsystem = value.trim().to_string(),
+                "DEVPATH" => devpath = value.trim().to_string(),
+                _ => {}
+            }
+        }
+        let action = match action {
+            Some(action) if matches!(action.as_str(), "add" | "remove" | "change") => action,
+            _ => return,
+        };
+        if devpath.is_empty() {
+            return;
+        }
+        events.push(HotplugEvent {
+            action,
+            subsystem,
+            devpath,
+        });
+    }
+
+    let mut events = Vec::new();
+    let mut block: Vec<&str> = Vec::new();
+    for line in output.lines() {
+        if line.trim().is_empty() {
+            flush(&mut block, &mut events);
+        } else {
+            // Drop a trailing '\r' from CRLF output without losing the value.
+            block.push(line.trim_end());
+        }
+    }
+    flush(&mut block, &mut events);
+    events
+}
+
+/// One place that owns the event name and payload shape for the frontend.
+fn emit_hotplug_events(app: &AppHandle, output: &str) {
+    for event in parse_hotplug_events(output) {
+        let _ = app.emit("device-hotplug", event);
+    }
+}
+
+#[tauri::command]
+pub async fn device_start_hotplug_monitor(app: AppHandle) -> Result<(), String> {
+    // Check and set under one lock: two concurrent starts cannot spawn two
+    // monitors. The generation is committed in the same critical section.
+    let (stdout, generation) = {
+        let mut guard = HOTPLUG_MONITOR
+            .lock()
+            .map_err(|_| "Device monitor state is unavailable.".to_string())?;
+        if guard.is_some() {
+            return Ok(());
+        }
+
+        let mut command = ::tokio::process::Command::new("udevadm");
+        command
+            .args([
+                "monitor",
+                "--kernel",
+                "--property",
+                "--subsystem-match=usb",
+                "--subsystem-match=pci",
+                "--subsystem-match=block",
+                "--subsystem-match=scsi",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+
+        let mut child = command.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "udevadm is not installed. Install the 'udev' package (systemd-udev on Fedora) and try again.".to_string()
+            } else {
+                format!("Could not start udevadm monitor: {e}")
+            }
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            "udevadm monitor produced no stdout".to_string()
+        })?;
+        let generation = HOTPLUG_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        *guard = Some(child);
+        (stdout, generation)
+    };
+
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        let mut block: Vec<String> = Vec::new();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line.trim().is_empty() {
+                emit_hotplug_events(&app, &block.join("\n"));
+                block.clear();
+            } else {
+                block.push(line);
+            }
+        }
+        // udevadm terminates each event with a blank line; still flush a
+        // partial final block if the process died mid-event.
+        if !block.is_empty() {
+            emit_hotplug_events(&app, &block.join("\n"));
+        }
+
+        let child = {
+            let mut guard = match HOTPLUG_MONITOR.lock() {
+                Ok(guard) => guard,
+                Err(_) => return,
+            };
+            if HOTPLUG_GENERATION.load(Ordering::SeqCst) != generation {
+                None // deliberately stopped; no "stopped" status in that case
+            } else {
+                let _ = app.emit("device-monitor-status", "stopped");
+                guard.take()
+            }
+        };
+        if let Some(mut child) = child {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn device_stop_hotplug_monitor() -> Result<(), String> {
+    let child = {
+        let mut guard = HOTPLUG_MONITOR
+            .lock()
+            .map_err(|_| "Device monitor state is unavailable.".to_string())?;
+        // Invalidate the reader first so it will not report an unexpected exit.
+        HOTPLUG_GENERATION.fetch_add(1, Ordering::SeqCst);
+        guard.take()
+    };
+    if let Some(mut child) = child {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +580,138 @@ Bus 002 Device 003: ID 046d:c52b Logitech, Inc. Unifying Receiver
     fn ignores_malformed_usb_lines() {
         let devices = parse_lsusb("Bus 001 Device 002: missing id\n\nrandom text\n");
         assert!(devices.is_empty());
+    }
+
+    #[test]
+    fn parses_multiple_blank_line_separated_hotplug_events() {
+        let output = "\
+KERNEL[123.456] add      /devices/pci0000:00/usb1 (usb)
+ACTION=add
+DEVPATH=/devices/pci0000:00/usb1
+SUBSYSTEM=usb
+SEQNUM=1234
+
+KERNEL[123.789] remove   /devices/pci0000:00/0000:00:1f.6 (pci)
+ACTION=remove
+DEVPATH=/devices/pci0000:00/0000:00:1f.6
+SUBSYSTEM=pci
+DEVNAME=/dev/nvme0n1
+
+ACTION=change
+DEVPATH=/devices/pci0000:00/0000:00:17.0/block/sda
+DEVNAME=/dev/sda
+SUBSYSTEM=block
+SEQNUM=1236
+";
+        let events = parse_hotplug_events(output);
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[0],
+            HotplugEvent {
+                action: "add".to_string(),
+                subsystem: "usb".to_string(),
+                devpath: "/devices/pci0000:00/usb1".to_string(),
+            }
+        );
+        assert_eq!(
+            events[1],
+            HotplugEvent {
+                action: "remove".to_string(),
+                subsystem: "pci".to_string(),
+                devpath: "/devices/pci0000:00/0000:00:1f.6".to_string(),
+            }
+        );
+        assert_eq!(
+            events[2],
+            HotplugEvent {
+                action: "change".to_string(),
+                subsystem: "block".to_string(),
+                devpath: "/devices/pci0000:00/0000:00:17.0/block/sda".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn ignores_unknown_hotplug_actions() {
+        let output = "\
+ACTION=bind
+DEVPATH=/devices/pci0000:00/usb1
+SUBSYSTEM=usb
+
+ACTION=online
+DEVPATH=/devices/virtual/block/loop0
+SUBSYSTEM=block
+
+ACTION=change
+DEVPATH=/devices/pci0000:00/0000:00:1f.6
+SUBSYSTEM=pci
+";
+        let events = parse_hotplug_events(output);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "change");
+        assert_eq!(events[0].devpath, "/devices/pci0000:00/0000:00:1f.6");
+    }
+
+    #[test]
+    fn ignores_hotplug_events_without_a_devpath() {
+        let output = "\
+ACTION=add
+SUBSYSTEM=block
+
+ACTION=add
+SUBSYSTEM=block
+DEVNAME=/dev/sdb
+
+ACTION=remove
+SUBSYSTEM=usb
+DEVPATH=
+
+ACTION=add
+DEVPATH=/devices/pci0000:00/0000:00:02.0
+SUBSYSTEM=pci
+";
+        let events = parse_hotplug_events(output);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].devpath, "/devices/pci0000:00/0000:00:02.0");
+    }
+
+    #[test]
+    fn does_not_require_or_invent_devname_or_subsystem() {
+        // USB/PCI events have no DEVNAME; requiring one would drop them, and a
+        // missing SUBSYSTEM must stay empty rather than be guessed.
+        let events = parse_hotplug_events(
+            "ACTION=add\nDEVPATH=/devices/pci0000:00/usb2\n\n\
+             ACTION=remove\nDEVPATH=/devices/virtual/block/loop0\n",
+        );
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].action, "add");
+        assert_eq!(events[0].subsystem, "");
+        assert_eq!(events[1].action, "remove");
+        assert_eq!(events[1].subsystem, "");
+    }
+
+    #[test]
+    fn hotplug_payload_has_exactly_the_contract_fields() {
+        let event = HotplugEvent {
+            action: "add".to_string(),
+            subsystem: "usb".to_string(),
+            devpath: "/devices/pci0000:00/usb1".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({
+                "action": "add",
+                "subsystem": "usb",
+                "devpath": "/devices/pci0000:00/usb1",
+            })
+        );
+    }
+
+    #[test]
+    fn ignores_header_lines_and_blank_blocks() {
+        let events = parse_hotplug_events(
+            "KERNEL[123.456] add /devices/pci0000:00/usb1 (usb)\n\n   \n",
+        );
+        assert!(events.is_empty());
     }
 }

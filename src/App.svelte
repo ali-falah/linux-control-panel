@@ -1,4 +1,5 @@
 <script lang="ts">
+  import TitleBar from './lib/components/TitleBar.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
   import StatusBar from './lib/components/StatusBar.svelte';
   import ToastContainer from './lib/components/ToastContainer.svelte';
@@ -18,6 +19,7 @@
     uiStore.initTheme();
     uiStore.initOled();
     uiStore.initDrawerDock();
+    uiStore.initTableDensity();
     uiStore.initSearchHistory();
     uiStore.initVisibilityListener();
     dnfStore.initGlobalListeners();
@@ -63,10 +65,13 @@
   <meta name="description" content="A comprehensive Linux system management desktop application" />
 </svelte:head>
 
-<div class="app-shell">
+<div class="app-window">
+  <div class="app-shell">
   <Sidebar />
 
   <main class="main-content">
+    <TitleBar />
+
     <div class="content-area">
       {#key uiStore.activeTab}
         {#if uiStore.activeTab === 'system-dashboard'}
@@ -258,6 +263,7 @@
     </div>
     <StatusBar />
   </main>
+  </div>
 </div>
 
 <ToastContainer />
@@ -269,10 +275,25 @@
 <GlobalSearchModal />
 
 <style>
-  .app-shell {
+  /* Frameless Tauri windows have no native border/shadow — draw the frame here. */
+  .app-window {
     display: flex;
+    flex-direction: column;
     height: 100vh;
     width: 100vw;
+    overflow: hidden;
+    background: var(--color-bg-base);
+    border: 1px solid var(--color-border-subtle);
+    box-shadow:
+      inset 0 0 0 1px var(--color-border-subtle),
+      0 0 0 1px var(--color-border);
+  }
+
+  .app-shell {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
     overflow: hidden;
     background: var(--color-bg-base);
   }
@@ -283,16 +304,14 @@
     flex-direction: column;
     overflow: hidden;
     min-width: 0;
+    background: var(--color-bg-base);
   }
 
   .content-area {
     flex: 1;
     overflow: hidden;
     position: relative;
-  }
-
-  .content-area :global(.module-page) {
-    animation: fadeSlideIn 0.18s ease both;
+    background: var(--color-bg-base);
   }
 
   .module-lazy-loader {

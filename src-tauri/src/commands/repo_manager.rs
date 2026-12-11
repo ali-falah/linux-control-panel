@@ -1,8 +1,9 @@
 use crate::utils::privilege::{ensure_repo_file_path, ensure_safe_operand};
 use crate::utils::privilege::{run_privileged_with_stdin, RootAuth};
 use crate::utils::root_policy::{
-    is_system_owned_repo_path, repo_id_is_protected, repo_override_option_valid,
-    repo_url_https_only, REPO_READ_ONLY_DIRS, USER_REPO_DIR,
+    classify_repo_origin, is_system_owned_repo_path, repo_id_is_protected,
+    repo_override_option_valid, repo_section_ids, repo_section_removed_content,
+    repo_url_https_only, RepoOrigin, REPO_READ_ONLY_DIRS, USER_REPO_DIR,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -31,11 +32,25 @@ pub struct RepoEntry {
     pub mirrorlist: Option<String>,
     pub gpgcheck: bool,
     pub priority: Option<u32>,
-    /// True when dnf5 reports the config file under a package-owned directory
-    /// (`/usr/share/dnf5/repos.d`, `/etc/distro.repos.d`). Such a repo is
-    /// toggle-only: the panel never writes its file.
+    /// "distribution" | "third-party" | "user", from path, package owner and
+    /// the distribution's repository id set.
+    pub origin: String,
+    /// Whether `delete_repo` will accept this entry. Computed with the same
+    /// guards the command enforces.
+    pub deletable: bool,
+    /// The exact `delete_repo` refusal when `deletable` is false.
+    pub delete_block_reason: Option<String>,
+    /// Compatibility field: true only for distribution-owned repos.
     pub system_owned: bool,
+    /// Package that owns this repo's config file, when one does. The UI uses
+    /// it to offer removal of the owning package instead of the file.
+    pub package_owner: Option<String>,
 }
+
+/// Returned by a missing-file delete: distinct from a real deletion (`Ok("")`)
+/// and from the preview string.
+pub const REPO_ALREADY_ABSENT: &str =
+    "ALREADY_ABSENT: the repository file is already absent";
 
 /// One entry of `dnf5 repo info --all --json`. Fields are `serde(default)`
 /// so a missing optional key cannot abort the whole listing.
@@ -84,7 +99,11 @@ impl Dnf5RepoInfo {
             mirrorlist: empty_to_none(&self.mirrorlist),
             gpgcheck: self.pkg_gpgcheck,
             priority: self.priority,
+            origin: RepoOrigin::User.as_str().to_string(),
+            deletable: true,
+            delete_block_reason: None,
             system_owned: is_system_owned_repo_path(&self.repo_file_path),
+            package_owner: None,
         }
     }
 }
@@ -625,6 +644,7 @@ pub async fn list_repos() -> Result<Vec<RepoEntry>, String> {
         if binary_exists("apt-get").await {
             let mut apt_entries = Vec::new();
             parse_apt_repos(&mut apt_entries);
+            populate_repo_entry_metadata(&mut apt_entries).await;
             return Ok(apt_entries);
         }
         return Err(DNF4_UNSUPPORTED_MESSAGE.to_string());
@@ -632,6 +652,7 @@ pub async fn list_repos() -> Result<Vec<RepoEntry>, String> {
 
     let mut entries = load_repo_entries().await?;
     parse_apt_repos(&mut entries);
+    populate_repo_entry_metadata(&mut entries).await;
 
     Ok(entries)
 }
@@ -714,7 +735,11 @@ fn parse_apt_list_file(path: &Path, entries: &mut Vec<RepoEntry>) {
                     mirrorlist: None,
                     gpgcheck: true,
                     priority: None,
+                    origin: RepoOrigin::User.as_str().to_string(),
+                    deletable: true,
+                    delete_block_reason: None,
                     system_owned: false,
+                    package_owner: None,
                 });
             }
         }
@@ -749,7 +774,11 @@ fn parse_apt_sources_file(path: &Path, entries: &mut Vec<RepoEntry>) {
                 mirrorlist: None,
                 gpgcheck: true,
                 priority: None,
+                origin: RepoOrigin::User.as_str().to_string(),
+                deletable: true,
+                delete_block_reason: None,
                 system_owned: false,
+                package_owner: None,
             });
         }
     };
@@ -778,6 +807,51 @@ fn parse_apt_sources_file(path: &Path, entries: &mut Vec<RepoEntry>) {
     }
 
     flush_stanza(entries, &uris, &suites, enabled, stanza_idx);
+}
+
+/// Fill the origin/deletability fields from the same facts and guards
+/// `delete_repo` uses. The package owner and file content are queried once per
+/// distinct file, then reused by every section in it.
+async fn populate_repo_entry_metadata(entries: &mut [RepoEntry]) {
+    use std::collections::HashMap;
+
+    let mut facts: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    for entry in entries.iter() {
+        if facts.contains_key(&entry.file_path) {
+            continue;
+        }
+        let apt_target = is_apt_repo_path(&entry.file_path);
+        let owner = repo_file_package_owner(&entry.file_path, apt_target).await;
+        let content = if apt_target {
+            None
+        } else {
+            fs::read_to_string(&entry.file_path).ok()
+        };
+        facts.insert(entry.file_path.clone(), (owner, content));
+    }
+
+    for entry in entries.iter_mut() {
+        let (owner, content) = facts
+            .get(&entry.file_path)
+            .cloned()
+            .unwrap_or((None, None));
+        let section_ids = content.as_deref().map(repo_section_ids).unwrap_or_default();
+        let whole_file = section_ids.len() <= 1;
+        let origin = classify_repo_origin(&entry.id, &entry.file_path, owner.as_deref());
+        let refusal = deletion_refusal(
+            &entry.id,
+            &entry.file_path,
+            whole_file,
+            &section_ids,
+            owner.as_deref(),
+        );
+
+        entry.origin = origin.as_str().to_string();
+        entry.system_owned = origin == RepoOrigin::Distribution;
+        entry.package_owner = owner.clone();
+        entry.deletable = refusal.is_ok();
+        entry.delete_block_reason = refusal.err();
+    }
 }
 
 /// Pure check over dnf5's effective repo list: would disabling
@@ -1376,6 +1450,23 @@ fn get_repo_probe_url(raw_url: &str) -> String {
     }
 }
 
+/// A 2xx/3xx alone does not mean the URL served repository metadata: mirrors
+/// often answer a missing repomd.xml with an HTML directory page. Check the
+/// response body before reporting the repository as healthy.
+fn repo_probe_body_is_metadata(url: &str, body: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(body);
+    let text = text
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .to_ascii_lowercase();
+    let is_metalink = url.contains("metalink") || url.contains("mirrorlist");
+    if is_metalink {
+        ["<metalink", "<mirrors"].iter().any(|tag| text.contains(tag))
+    } else {
+        text.contains("<repomd") && text.contains("</repomd>")
+    }
+}
+
 #[tauri::command]
 pub async fn validate_all_repos() -> Result<Vec<RepoDiagnostic>, String> {
     if !binary_exists("dnf5").await {
@@ -1559,9 +1650,20 @@ pub async fn validate_all_repos() -> Result<Vec<RepoDiagnostic>, String> {
             let elapsed = start.elapsed().as_millis() as u32;
 
             match res {
-                Ok(resp) => {
+                Ok(mut resp) => {
                     let status_code = resp.status().as_u16();
-                    if resp.status().is_success() || resp.status().is_redirection() {
+                    // Read a bounded prefix: enough to identify repomd/metalink
+                    // XML without pulling an entire HTML error page.
+                    let mut body = Vec::new();
+                    while body.len() < 64 * 1024 {
+                        match resp.chunk().await {
+                            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                            Ok(None) | Err(_) => break,
+                        }
+                    }
+                    let metadata_valid = repo_probe_body_is_metadata(&probe_url, &body);
+                    let ok_status = resp.status().is_success() || resp.status().is_redirection();
+                    if ok_status && metadata_valid {
                         let status_str = if elapsed > 1500 { "slow" } else { "healthy" };
                         let err_msg = if elapsed > 1500 {
                             Some(format!("Slow response time ({}ms > 1500ms)", elapsed))
@@ -1582,6 +1684,23 @@ pub async fn validate_all_repos() -> Result<Vec<RepoDiagnostic>, String> {
                             tested_url: Some(probe_url),
                             is_empty_file: false,
                             is_corrupted_syntax: false,
+                        }
+                    } else if ok_status {
+                        RepoDiagnostic {
+                            repo_id: probe.repo_id,
+                            name: probe.name,
+                            file_path: probe.file_path,
+                            enabled: true,
+                            status: "corrupted".to_string(),
+                            latency_ms: Some(elapsed),
+                            http_status: Some(status_code),
+                            repomd_valid: false,
+                            error_message: Some(format!(
+                                "HTTP {status_code} response is not valid repomd/metalink metadata"
+                            )),
+                            tested_url: Some(probe_url),
+                            is_empty_file: false,
+                            is_corrupted_syntax: true,
                         }
                     } else if status_code == 404 {
                         RepoDiagnostic {
@@ -1707,15 +1826,25 @@ async fn repo_file_package_owner(path: &str, apt_target: bool) -> Option<String>
 /// The frontend disables Delete for system-owned entries, but the command is
 /// the trust boundary: a stale or hand-crafted call must hit the same wall.
 ///
-/// * the id is a distribution family (`fedora`, `updates`, `rpmfusion-…`) —
-///   never deletable, wherever the file lives;
+/// * the id is one of the distribution's repository ids — never deletable,
+///   wherever the file lives;
 /// * the file is owned by an installed package — the panel may switch such a
 ///   repository on or off, but deleting the file breaks the package and the
 ///   next update restores it;
 /// * a whole-file delete would also remove a protected section that shares the
 ///   file (multi-repo files are only edited section by section).
+fn repo_file_deletion_path_refusal(file_path: &str) -> Result<(), String> {
+    if is_system_owned_repo_path(file_path) {
+        return Err(format!(
+            "The repository file '{file_path}' belongs to the distribution and cannot be deleted here."
+        ));
+    }
+    ensure_repo_file_path(file_path)
+}
+
 fn deletion_refusal(
     repo_id: &str,
+    file_path: &str,
     whole_file: bool,
     section_ids: &[&str],
     package_owner: Option<&str>,
@@ -1727,13 +1856,27 @@ fn deletion_refusal(
         ));
     }
 
+    // A vendor package may install its repo into a read-only dnf5 directory.
+    // Name the package as the blocker instead of mislabelling the repo as a
+    // distribution repository.
     if let Some(owner) = package_owner {
-        return Err(format!(
-            "'{repo_id}' belongs to the installed package '{owner}'. Deleting the file would \
-             leave that package broken and the next update would restore it. Remove the package \
-             instead — its file goes with it."
-        ));
+        let origin = classify_repo_origin(repo_id, file_path, Some(owner));
+        return Err(if origin == RepoOrigin::ThirdParty {
+            format!(
+                "This third-party repository's file is installed by the package '{owner}'. \
+                 Deleting the file would break that package and the next update would restore \
+                 it. Remove the package instead — its file goes with it."
+            )
+        } else {
+            format!(
+                "'{repo_id}' belongs to the installed package '{owner}'. Deleting the file would \
+                 leave that package broken and the next update would restore it. Remove the \
+                 package instead — its file goes with it."
+            )
+        });
     }
+
+    repo_file_deletion_path_refusal(file_path)?;
 
     if whole_file {
         if let Some(protected) = section_ids
@@ -1753,41 +1896,33 @@ fn deletion_refusal(
 
 #[tauri::command]
 pub async fn delete_repo(repo_id: String, file_path: String, confirmed: bool) -> Result<String, String> {
-    // Package-owned dnf repo files are read-only for the panel.
-    if is_system_owned_repo_path(&file_path) {
-        return Err(format!(
-            "The repository file '{file_path}' belongs to the distribution and cannot be deleted here."
-        ));
+    // Lexical check before reading the file. Read-only dnf5 directories are
+    // checked later together with the owning package, so a vendor repo there
+    // is not misreported as a distribution repository.
+    if !is_system_owned_repo_path(&file_path) {
+        ensure_repo_file_path(&file_path)?;
     }
-
-    // The path comes from the frontend, so it is checked against the directories
-    // the package manager uses before the file is deleted with root rights.
-    ensure_repo_file_path(&file_path)?;
     let path = Path::new(&file_path);
     if !path.exists() {
-        return Ok(String::new());
+        return Ok(REPO_ALREADY_ABSENT.to_string());
     }
 
     let apt_target = is_apt_repo_path(&file_path);
-    let content = fs::read_to_string(path).unwrap_or_default();
-    let sections: Vec<&str> = content
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| l.starts_with('[') && l.ends_with(']'))
-        .collect();
-    let whole_file = sections.len() <= 1;
+    // An unreadable or non-UTF-8 file must never look empty: that would hide a
+    // protected sibling and turn a refused whole-file delete into a real one.
+    let content = fs::read_to_string(path)
+        .map_err(|e| format!("Cannot read repository file '{file_path}': {e}"))?;
+    let section_ids = repo_section_ids(&content);
+    let whole_file = section_ids.len() <= 1;
 
-    // Distribution families, package-owned files and multi-repo files that
-    // carry a protected section are refused here, before the confirmation
-    // dialog, so the call fails with a reason instead of offering a delete
-    // that must not happen.
-    let section_ids: Vec<&str> = sections
-        .iter()
-        .map(|section| section.trim_matches(['[', ']']))
-        .collect();
+    // Distribution ids, package-owned files and multi-repo files that carry a
+    // protected section are refused here, before the confirmation dialog, so
+    // the call fails with a reason instead of offering a delete that must not
+    // happen.
     let package_owner = repo_file_package_owner(&file_path, apt_target).await;
     if let Err(refusal) = deletion_refusal(
         &repo_id,
+        &file_path,
         whole_file,
         &section_ids,
         package_owner.as_deref(),
@@ -1858,38 +1993,125 @@ pub async fn delete_repo(repo_id: String, file_path: String, confirmed: bool) ->
         .map_err(|e| format!("Failed to delete repo file: {e}"))?;
         log_to_file("INFO", &format!("Deleted repo file: {}", file_path));
     } else {
-        let mut new_lines = Vec::new();
-        let mut skipping = false;
-        let target_header = format!("[{}]", repo_id);
-
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                skipping = trimmed == target_header;
-            }
-
-            if !skipping {
-                new_lines.push(line);
-            }
+        // Remove only the target section. Every other byte is kept verbatim —
+        // an untouched sibling may predate the signature policy, and rewriting
+        // it must not be blocked by rules the panel did not break.
+        let Some(final_content) = repo_section_removed_content(&content, &repo_id) else {
+            return Err(format!(
+                "Repository section '[{repo_id}]' was not found in '{file_path}'"
+            ));
+        };
+        let target_header = format!("[{repo_id}]");
+        if final_content
+            .lines()
+            .any(|line| line.trim() == target_header)
+        {
+            return Err(format!(
+                "Repository section '[{repo_id}]' is still present in '{file_path}'"
+            ));
         }
-
-        let final_content = new_lines.join("\n") + "\n";
-        // The content policy (F-2) also guards the delete flow's rewrite: the
-        // remaining sections pass the same body validation before the privileged
-        // write sees them.
+        // The shared validator compares this deletion against the existing
+        // root-owned file instead of re-validating unrelated siblings.
         crate::utils::privilege::ensure_repo_file_content(&file_path, &final_content)?;
         crate::utils::privilege::write_file_as_root(&file_path, &final_content).await?;
         log_to_file("INFO", &format!("Deleted repo section [{}] from {}", repo_id, file_path));
     }
 
-    // dnf5 must no longer report the id at all.
+    // The file/section removal above is the authoritative success check. dnf5
+    // may still know the id from a duplicate definition elsewhere, so a stale
+    // report is a warning, never a failed deletion.
+    if whole_file && path.exists() {
+        return Err(format!("Repository file '{file_path}' is still present after deletion"));
+    }
     if !apt_target {
-        verify_repo_absent(&repo_id)
-            .await
-            .map_err(|e| format!("Failed to delete repo: {e}"))?;
+        if let Err(warning) = verify_repo_absent(&repo_id).await {
+            log_to_file(
+                "WARN",
+                &format!("Repository '{repo_id}' was removed from '{file_path}', but dnf5 still reports it: {warning}"),
+            );
+        }
     }
 
     Ok(String::new())
+}
+
+/// Name checks shared by the preview and the removal of an owning package.
+/// The removal path repeats them before running, so this is only an early
+/// refusal — never a replacement for the package manager's own guards.
+fn ensure_owner_package_removable(package_name: &str) -> Result<(), String> {
+    if !crate::commands::flatpak_rpm::is_safe_package_id(package_name) {
+        return Err("Invalid package name".to_string());
+    }
+    if crate::commands::flatpak_rpm::is_protected_package(package_name) {
+        return Err(format!(
+            "Action blocked: '{package_name}' is an essential system package and cannot be removed."
+        ));
+    }
+    Ok(())
+}
+
+/// A stale owner from the repository list must not remove a different package.
+/// The file is queried again right before the privileged removal.
+fn ensure_repo_owner_still_matches(
+    current_owner: Option<&str>,
+    package_name: &str,
+    file_path: &str,
+) -> Result<(), String> {
+    if current_owner == Some(package_name) {
+        return Ok(());
+    }
+    Err(format!(
+        "'{package_name}' no longer owns the repository file '{file_path}'. \
+         Refresh the repository list and review the removal preview again."
+    ))
+}
+
+/// Preview removal of the package that installed a vendor repository file.
+/// Uses the same preview as the RPM removal path so what the user confirms is
+/// exactly what that path will check again.
+#[tauri::command]
+pub async fn repo_owner_package_removal_preview(package_name: String) -> Result<String, String> {
+    ensure_owner_package_removable(&package_name)?;
+    crate::commands::flatpak_rpm::rpm_remove_preview(&package_name).await
+}
+
+/// Remove the package that installed a vendor repository file through the
+/// existing RPM removal path. The repository file is never deleted here — the
+/// package manager removes it together with the package.
+#[tauri::command]
+pub async fn repo_remove_owner_package(
+    package_name: String,
+    repo_id: String,
+    file_path: String,
+    expected_preview: String,
+) -> Result<(), String> {
+    ensure_owner_package_removable(&package_name)?;
+
+    let apt_target = is_apt_repo_path(&file_path);
+    let current_owner = repo_file_package_owner(&file_path, apt_target).await;
+    ensure_repo_owner_still_matches(current_owner.as_deref(), &package_name, &file_path)?;
+
+    if expected_preview.trim().is_empty() {
+        return Err("Review the package removal preview before continuing".to_string());
+    }
+
+    // The shared path re-checks the protected list and the preview match
+    // before it escalates; no separate privileged route is introduced here.
+    crate::commands::app_manager::remove_application(
+        None,
+        &package_name,
+        "RPM",
+        false,
+        Some(&expected_preview),
+        None,
+    )
+    .await?;
+
+    log_to_file(
+        "INFO",
+        &format!("Removed package '{package_name}' owning repository '{repo_id}' at '{file_path}'"),
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -1908,30 +2130,43 @@ pub async fn clean_repo_cache(repo_id: String) -> Result<String, String> {
     Ok(String::new())
 }
 
+/// Per-repo outcome of a bulk disable: partial success is reported instead of
+/// being hidden behind a single count.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkDisableResult {
+    pub disabled: usize,
+    pub failures: Vec<String>,
+}
+
 #[tauri::command]
-pub async fn bulk_disable_repos(repo_targets: Vec<(String, String)>) -> Result<usize, String> {
-    let mut count = 0;
+pub async fn bulk_disable_repos(
+    repo_targets: Vec<(String, String)>,
+) -> Result<BulkDisableResult, String> {
+    let mut result = BulkDisableResult {
+        disabled: 0,
+        failures: Vec::new(),
+    };
     for (repo_id, file_path) in repo_targets {
         // confirmed: false so the zero-enabled-repos lockout still applies.
         // toggle_repo returns Ok("CONFIRMATION_REQUIRED: …") without disabling
         // when the lockout triggers — only count a real disable (empty Ok).
-        if matches!(
-            toggle_repo(repo_id, false, file_path, false).await,
-            Ok(ref r) if r.is_empty()
-        ) {
-            count += 1;
+        match toggle_repo(repo_id.clone(), false, file_path, false).await {
+            Ok(reply) if reply.is_empty() => result.disabled += 1,
+            Ok(reply) => result.failures.push(format!("{repo_id}: {reply}")),
+            Err(error) => result.failures.push(format!("{repo_id}: {error}")),
         }
     }
-    Ok(count)
+    Ok(result)
 }
 
 #[cfg(test)]
 mod repo_lockout_tests {
     use super::{
-        add_repo, deletion_refusal, effective_state_from_list_json, normalize_repo_value,
-        parse_dnf5_repos, parse_repo_config_dump, repo_override_options, saved_field_matches,
-        saved_list_field_matches, split_repo_list, would_delete_last_enabled_repo,
-        would_disable_last_enabled_repo, Dnf5RepoInfo, RepoEntry,
+        add_repo, deletion_refusal, effective_state_from_list_json,
+        ensure_repo_owner_still_matches, normalize_repo_value, parse_dnf5_repos,
+        parse_repo_config_dump, repo_override_options, repo_probe_body_is_metadata,
+        saved_field_matches, saved_list_field_matches, split_repo_list,
+        would_delete_last_enabled_repo, would_disable_last_enabled_repo, Dnf5RepoInfo, RepoEntry,
     };
 
     const FEDORA45: &str = include_str!("fixtures/fedora45.json");
@@ -1951,8 +2186,12 @@ mod repo_lockout_tests {
             mirrorlist: None,
             gpgcheck: true,
             priority: None,
+            origin: "user".to_string(),
+            deletable: true,
+            delete_block_reason: None,
             system_owned: file.starts_with("/usr/share/dnf5/repos.d")
                 || file.starts_with("/etc/distro.repos.d"),
+            package_owner: None,
         }
     }
 
@@ -2363,7 +2602,8 @@ mod repo_lockout_tests {
             "updates-testing-debuginfo",
             "rpmfusion-free-updates",
         ] {
-            let error = deletion_refusal(id, true, &[id], None).unwrap_err();
+            let error =
+                deletion_refusal(id, "/etc/yum.repos.d/test.repo", true, &[id], None).unwrap_err();
             assert!(
                 error.contains("distribution repository"),
                 "{id} must be refused with the distribution reason: {error}"
@@ -2375,6 +2615,7 @@ mod repo_lockout_tests {
     fn delete_refuses_package_owned_files() {
         let error = deletion_refusal(
             "onlyoffice",
+            "/etc/yum.repos.d/test.repo",
             true,
             &["onlyoffice"],
             Some("onlyoffice-repo"),
@@ -2387,9 +2628,34 @@ mod repo_lockout_tests {
     }
 
     #[test]
+    fn vendor_package_in_read_only_dir_names_the_package_not_the_distribution() {
+        let error = deletion_refusal(
+            "google-chrome",
+            "/usr/share/dnf5/repos.d/google-chrome.repo",
+            true,
+            &["google-chrome"],
+            Some("fedora-workstation-repositories"),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("fedora-workstation-repositories") && error.contains("Remove the package"),
+            "the refusal must name the owning package and the way out: {error}"
+        );
+        assert!(
+            error.contains("third-party"),
+            "the refusal must explain that this is a third-party repo config: {error}"
+        );
+        assert!(
+            !error.contains("belongs to the distribution"),
+            "a third-party vendor repo must never be called distribution-owned: {error}"
+        );
+    }
+
+    #[test]
     fn whole_file_delete_refuses_a_shared_protected_section() {
         let error = deletion_refusal(
             "docker-ce-stable",
+            "/etc/yum.repos.d/test.repo",
             true,
             &["docker-ce-stable", "fedora-cisco-openh264"],
             None,
@@ -2406,6 +2672,7 @@ mod repo_lockout_tests {
         // Deleting one section rewrites the file; the protected sibling stays.
         assert!(deletion_refusal(
             "docker-ce-test",
+            "/etc/yum.repos.d/test.repo",
             false,
             &["docker-ce-test", "fedora-cisco-openh264"],
             None,
@@ -2415,13 +2682,53 @@ mod repo_lockout_tests {
 
     #[test]
     fn ordinary_user_repositories_remain_deletable() {
-        assert!(deletion_refusal("beekeeper-studio", true, &["beekeeper-studio"], None).is_ok());
+        assert!(deletion_refusal(
+            "beekeeper-studio",
+            "/etc/yum.repos.d/test.repo",
+            true,
+            &["beekeeper-studio"],
+            None
+        )
+        .is_ok());
         assert!(deletion_refusal(
             "copr:copr.fedorainfracloud.org:group_user:project",
+            "/etc/yum.repos.d/test.repo",
             true,
             &["copr:copr.fedorainfracloud.org:group_user:project"],
             None,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn owner_package_removal_requires_a_current_owner_match() {
+        let file = "/usr/share/dnf5/repos.d/vendor.repo";
+        assert!(ensure_repo_owner_still_matches(Some("vendor-repo"), "vendor-repo", file).is_ok());
+
+        let stale = ensure_repo_owner_still_matches(None, "vendor-repo", file).unwrap_err();
+        assert!(stale.contains("no longer owns"), "{stale}");
+        let other = ensure_repo_owner_still_matches(Some("other-repo"), "vendor-repo", file).unwrap_err();
+        assert!(other.contains("vendor-repo") && other.contains("no longer owns"), "{other}");
+    }
+
+    #[test]
+    fn probe_body_must_be_repository_metadata() {
+        let repomd = br#"<?xml version="1.0"?><repomd xmlns="http://linux.duke.edu/metadata/repo"><revision>1</revision></repomd>"#;
+        assert!(repo_probe_body_is_metadata(
+            "https://mirror.example/repodata/repomd.xml",
+            repomd
+        ));
+        assert!(repo_probe_body_is_metadata(
+            "https://mirror.example/metalink?repo=fedora",
+            br#"<?xml version="1.0"?><metalink version="3.0"><files><file><url>http://m/r</url></file></files></metalink>"#
+        ));
+        assert!(!repo_probe_body_is_metadata(
+            "https://mirror.example/repodata/repomd.xml",
+            b"<html><body>Index of /repodata</body></html>"
+        ));
+        assert!(!repo_probe_body_is_metadata(
+            "https://mirror.example/repodata/repomd.xml",
+            b""
+        ));
     }
 }

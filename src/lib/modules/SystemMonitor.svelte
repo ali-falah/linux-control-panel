@@ -1,10 +1,12 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { onMount, onDestroy } from 'svelte';
-  import { Activity, Cpu, HardDrive, TerminalSquare, Copy, Check, ChevronRight, ChevronDown, CornerDownRight, Network } from '@lucide/svelte';
+  import { Activity, Cpu, HardDrive, TerminalSquare, Copy, Check, ChevronRight, ChevronDown, ChevronLeft, CornerDownRight, Network } from '@lucide/svelte';
   import { RefreshCw, Skull, Loader, Wifi, Play, Pause, UnfoldVertical, FoldVertical, MemoryStick, ChartColumn } from '@lucide/svelte';
   import SideDrawer from '../components/SideDrawer.svelte';
   import KebabMenu from '../components/KebabMenu.svelte';
+  import ContextMenu, { type ContextMenuItem } from '../components/ui/ContextMenu.svelte';
+  import KpiCard from '../components/ui/KpiCard.svelte';
   import { uiStore } from '../stores/ui.svelte.ts';
   import { statusStore } from '../stores/status.svelte.ts';
   import PageHeader from '../components/PageHeader.svelte';
@@ -18,7 +20,6 @@
   import {
     PROCESS_PRIORITY_MAX,
     PROCESS_PRIORITY_MIN,
-    canReniceProcess,
     isValidProcessPriority,
     processPriorityLabel,
   } from '../utils/processPriority';
@@ -30,6 +31,26 @@
   } from '../utils/smartHealth';
 
   type MonitorTab = 'resources' | 'network' | 'processes';
+
+  const HIGH_CPU_THRESHOLD = 10;
+  // One explanation for every signal/priority control. Admin mode does not
+  // change ownership: only the panel user's own processes are manageable.
+  const PROCESS_PERMISSION_HINT =
+    'Signals and priority changes are only available for processes you own (PIDs above 100).';
+
+  function processStateLabel(state?: string): string {
+    if (!state) return 'Unknown';
+    const labels: Record<string, string> = {
+      R: 'Running',
+      S: 'Sleeping',
+      D: 'Uninterruptible sleep',
+      T: 'Stopped (traced)',
+      t: 'Stopped (debugger)',
+      Z: 'Zombie',
+      I: 'Idle',
+    };
+    return labels[state] || state;
+  }
 
   function normalizeTab(value: string | null): MonitorTab {
     if (value === 'processes' || value === 'network') return value;
@@ -108,6 +129,8 @@
   // Process Inspector Drawer State
   let isProcessDrawerOpen = $state(false);
   let inspectedProcess = $state<any | null>(null);
+  // Processes inspected before a parent/child jump, newest last.
+  let inspectorTrail = $state<any[]>([]);
   let copiedCmd = $state(false);
 
   let inspectedParentProcess = $derived.by(() => {
@@ -146,17 +169,32 @@
   let inspectedProcessPriority = $state(0);
   let renicing = $state(false);
 
-  function openProcessInspector(proc: any, e?: MouseEvent) {
+  function openProcessInspector(proc: any, e?: MouseEvent, trail: any[] = []) {
     if (e) e.stopPropagation();
     inspectedProcess = proc;
     inspectedProcessPriority = 0;
+    inspectorTrail = trail;
     isProcessDrawerOpen = true;
   }
 
+  // Used when the inspector follows a parent/child link so the previous
+  // process stays reachable through a breadcrumb and Back button.
+  function navigateInspector(proc: any) {
+    const trail = inspectedProcess ? [...inspectorTrail, inspectedProcess] : inspectorTrail;
+    openProcessInspector(proc, undefined, trail);
+  }
+
+  function inspectorBack() {
+    const previous = inspectorTrail[inspectorTrail.length - 1];
+    if (previous) openProcessInspector(previous, undefined, inspectorTrail.slice(0, -1));
+  }
+
+  // Single permission rule for both signals and priority, shared by the row
+  // menu and the inspector. `owned` comes from the backend (uid ownership);
+  // PIDs <= 100 are protected there too. Rows without `owned` keep the legacy
+  // behaviour and let the backend refuse.
   function canManageProcess(proc: any) {
-    // `owned` comes from the backend; older rows without it keep the old
-    // behaviour and let the backend refuse.
-    return proc?.owned !== false;
+    return !!proc && proc.owned !== false && proc.pid > 100;
   }
 
   function canSignalPid(pid?: number | null) {
@@ -167,8 +205,8 @@
 
   async function applyRenice() {
     if (!inspectedProcess) return;
-    if (!canManageProcess(inspectedProcess) || !canReniceProcess(inspectedProcess.user ?? '', currentUser)) {
-      uiStore.addToast('You can only change the priority of your own processes.', 'error');
+    if (!canManageProcess(inspectedProcess)) {
+      uiStore.addToast(PROCESS_PERMISSION_HINT, 'error');
       return;
     }
     const priority = Number(inspectedProcessPriority);
@@ -225,25 +263,54 @@
     }
     const target = processes.find((process) => process.pid === pid);
     if (target && !canManageProcess(target)) {
-      uiStore.addToast(`PID ${pid} belongs to another user; administrator rights are required.`, 'warning');
+      uiStore.addToast(PROCESS_PERMISSION_HINT, 'warning');
       return;
     }
-    try {
-      const res: string = await invoke('kill_process', { pid, signal });
-      uiStore.addToast(res, 'info');
-      if (inspectedProcess && inspectedProcess.pid === pid && (signal === 15 || signal === 9)) {
-        isProcessDrawerOpen = false;
+    const deliver = async () => {
+      try {
+        const res: string = await invoke('kill_process', { pid, signal });
+        uiStore.addToast(res, 'info');
+        if (inspectedProcess && inspectedProcess.pid === pid && (signal === 15 || signal === 9)) {
+          isProcessDrawerOpen = false;
+        }
+        forceRefresh();
+      } catch (err) {
+        uiStore.handleError(err, `Failed to send signal to PID ${pid}`);
       }
-      forceRefresh();
-    } catch (err) {
-      uiStore.handleError(err, `Failed to send signal to PID ${pid}`);
+    };
+    // Every termination path confirms here, whatever called it. Safe signals
+    // (SIGHUP/SIGSTOP/SIGCONT) keep their current immediate behaviour.
+    if (signal === 15 || signal === 9) {
+      const details = target
+        ? [target.user ? `user ${target.user}` : '', target.ppid ? `PPID ${target.ppid}` : '']
+          .filter(Boolean)
+          .join(', ')
+        : '';
+      const subject = `${name}${details ? ` (PID ${pid}, ${details})` : ` (PID ${pid})`}`;
+      if (signal === 15) {
+        uiStore.confirm(
+          'Soft Terminate Process (SIGTERM)',
+          `Send SIGTERM to ${subject}? The process is asked to terminate and may lose unsaved work.`,
+          () => deliver(),
+          true
+        );
+      } else {
+        uiStore.confirm(
+          'Force Kill Process (SIGKILL)',
+          `Send SIGKILL to ${subject}? The process is terminated immediately and cannot save data.`,
+          () => deliver(),
+          true
+        );
+      }
+      return;
     }
+    await deliver();
   }
 
   function killProcessTree(parentPid: number, parentName: string) {
     const parent = processes.find((process) => process.pid === parentPid);
     if (parent && !canManageProcess(parent)) {
-      uiStore.addToast('This process belongs to another user; administrator rights are required.', 'warning');
+      uiStore.addToast(PROCESS_PERMISSION_HINT, 'warning');
       return;
     }
     const children = processes.filter(
@@ -280,17 +347,17 @@
   let contextMenu = $state<{
     x: number;
     y: number;
-    show: boolean;
+    open: boolean;
     conn: any | null;
-  }>({ x: 0, y: 0, show: false, conn: null });
+  }>({ x: 0, y: 0, open: false, conn: null });
 
   // Context Menu State for Process Tree
   let procContextMenu = $state<{
     x: number;
     y: number;
-    show: boolean;
+    open: boolean;
     proc: any | null;
-  }>({ x: 0, y: 0, show: false, proc: null });
+  }>({ x: 0, y: 0, open: false, proc: null });
 
   // Side Drawer details State
   let isDrawerOpen = $state(false);
@@ -298,34 +365,97 @@
   let detailedProcess = $state<any | null>(null);
   let loadingProcessDetails = $state(false);
 
-  function closeContextMenu() {
-    contextMenu.show = false;
-    procContextMenu.show = false;
-  }
-
+  // Positioning, viewport clamping, keyboard navigation and dismissal are
+  // owned by the shared ContextMenu component.
   function handleConnectionContextMenu(e: MouseEvent, conn: any) {
     e.preventDefault();
     e.stopPropagation();
-    procContextMenu.show = false;
-    contextMenu = {
-      x: Math.min(e.clientX, window.innerWidth - 220),
-      y: Math.min(e.clientY, window.innerHeight - 180),
-      show: true,
-      conn
-    };
+    procContextMenu.open = false;
+    contextMenu = { x: e.clientX, y: e.clientY, open: true, conn };
   }
 
   function handleProcContextMenu(e: MouseEvent, proc: any) {
     e.preventDefault();
     e.stopPropagation();
-    contextMenu.show = false;
-    procContextMenu = {
-      x: Math.min(e.clientX, window.innerWidth - 240),
-      y: Math.min(e.clientY, window.innerHeight - 300),
-      show: true,
-      proc
-    };
+    contextMenu.open = false;
+    procContextMenu = { x: e.clientX, y: e.clientY, open: true, proc };
   }
+
+  let connectionMenuItems = $derived.by((): ContextMenuItem[] => {
+    const conn = contextMenu.conn;
+    if (!conn) return [];
+    return [
+      {
+        label: 'Show Details',
+        icon: TerminalSquare,
+        action: () => openConnectionDetails(conn),
+      },
+      ...(conn.pid
+        ? [
+            { label: '', divider: true },
+            {
+              label: 'Kill Process',
+              icon: Skull,
+              color: 'var(--color-error)',
+              danger: true,
+              disabled: !canSignalPid(conn.pid),
+              title: canSignalPid(conn.pid) ? 'Terminate the owning process' : PROCESS_PERMISSION_HINT,
+              action: () => killProcess(conn.pid, conn.process_name),
+            },
+          ]
+        : []),
+    ];
+  });
+
+  let procMenuItems = $derived.by((): ContextMenuItem[] => {
+    const p = procContextMenu.proc;
+    if (!p) return [];
+    const manageable = canManageProcess(p);
+    return [
+      {
+        label: 'Inspect Details',
+        icon: Activity,
+        color: 'var(--color-accent)',
+        action: () => openProcessInspector(p),
+      },
+      {
+        label: 'Copy Name',
+        icon: Copy,
+        action: () => {
+          void navigator.clipboard.writeText(p.name);
+          uiStore.addToast(`Copied process name: ${p.name}`, 'info');
+        },
+      },
+      {
+        label: 'View Unit Logs in Journalctl',
+        icon: TerminalSquare,
+        color: 'var(--color-info)',
+        action: () => {
+          uiStore.jumpToJournalService(p.name);
+          uiStore.setActiveTab('journal-logs');
+        },
+      },
+      { label: '', divider: true },
+      {
+        label: 'Send SIGTERM (Terminate)',
+        icon: Skull,
+        color: 'var(--color-warning)',
+        danger: true,
+        disabled: !manageable,
+        title: manageable ? 'Ask the process to terminate (SIGTERM)' : PROCESS_PERMISSION_HINT,
+        action: () => { void sendProcessSignal(p.pid, 15, p.name); },
+      },
+      {
+        label: 'Send SIGKILL (Force Kill)',
+        icon: Skull,
+        color: 'var(--color-error)',
+        danger: true,
+        disabled: !manageable,
+        title: manageable ? 'Force the process to stop immediately (SIGKILL)' : PROCESS_PERMISSION_HINT,
+        action: () => { void sendProcessSignal(p.pid, 9, p.name); },
+      },
+    ];
+  });
 
   async function openConnectionDetails(conn: any) {
     selectedConnection = conn;
@@ -494,7 +624,7 @@
       case 'system':
         return processes.filter((process) => process.owned === false);
       case 'high-cpu':
-        return processes.filter((process) => process.cpu_percent >= 10);
+        return processes.filter((process) => process.cpu_percent >= HIGH_CPU_THRESHOLD);
       default:
         return processes;
     }
@@ -504,12 +634,17 @@
     (): FilterOption<'all' | 'mine' | 'system' | 'high-cpu'>[] => {
       const mine = processes.filter((p) => p.owned !== false).length;
       const system = processes.filter((p) => p.owned === false).length;
-      const highCpu = processes.filter((p) => p.cpu_percent >= 10).length;
+      const highCpu = processes.filter((p) => p.cpu_percent >= HIGH_CPU_THRESHOLD).length;
       return [
         { id: 'all', label: 'All', count: processes.length },
         { id: 'mine', label: 'Mine', count: mine || undefined },
         { id: 'system', label: 'System', count: system || undefined },
-        { id: 'high-cpu', label: 'High CPU', count: highCpu || undefined }
+        {
+          id: 'high-cpu',
+          label: 'High CPU',
+          count: highCpu || undefined,
+          title: `Processes using at least ${HIGH_CPU_THRESHOLD}% CPU (${highCpu} found)`,
+        }
       ];
     }
   );
@@ -576,6 +711,7 @@
     processInFlight = true;
     try {
       processes = await invoke('get_process_list');
+      if (procSortSnapshot.size === 0) captureProcSortValues();
       lastUpdated = new Date();
     } catch (e) {
       // Keep the last list; a transient scan failure should not blank the table.
@@ -843,16 +979,38 @@
   }
 
   // Process Sorting State
-  let procSortKey = $state<'pid' | 'name' | 'user' | 'cpu' | 'mem' | 'rss'>('pid');
+  type ProcessSortKey = 'pid' | 'name' | 'user' | 'cpu' | 'mem' | 'rss';
+  let procSortKey = $state<ProcessSortKey>('pid');
   let procSortAsc = $state<boolean>(true);
+  // Sort values are captured when a column is chosen. Live polling then keeps
+  // rows in place instead of moving them under the cursor as CPU/MEM change.
+  let procSortSnapshot = $state<Map<number, string | number>>(new Map());
 
-  function toggleProcSort(key: 'pid' | 'name' | 'user' | 'cpu' | 'mem' | 'rss') {
+  function processSortValue(proc: any, key: ProcessSortKey): string | number {
+    switch (key) {
+      case 'pid': return proc.pid;
+      case 'name': return proc.name || '';
+      case 'user': return proc.user || '';
+      case 'cpu': return proc.cpu_percent || 0;
+      case 'mem': return proc.mem_percent || 0;
+      case 'rss': return proc.mem_rss_mb || 0;
+    }
+  }
+
+  function captureProcSortValues() {
+    procSortSnapshot = new Map(
+      processes.map((proc) => [proc.pid, processSortValue(proc, procSortKey)])
+    );
+  }
+
+  function toggleProcSort(key: ProcessSortKey) {
     if (procSortKey === key) {
       procSortAsc = !procSortAsc;
     } else {
       procSortKey = key;
       procSortAsc = key === 'pid' || key === 'name' || key === 'user';
     }
+    captureProcSortValues();
   }
 
   // Build parent-child process hierarchy for Tree View
@@ -868,19 +1026,16 @@
       map.set(p.pid, p);
     }
 
-    // Tree-aware sorting function
+    // Tree-aware sorting function. Values frozen at sort-selection time keep
+    // the order stable across live refreshes; new PIDs use their current value.
     function sortProcs(arr: any[]) {
       return arr.slice().sort((a, b) => {
-        let cmp = 0;
-        switch (procSortKey) {
-          case 'pid': cmp = a.pid - b.pid; break;
-          case 'name': cmp = a.name.localeCompare(b.name); break;
-          case 'user': cmp = (a.user || '').localeCompare(b.user || ''); break;
-          case 'cpu': cmp = a.cpu_percent - b.cpu_percent; break;
-          case 'mem': cmp = a.mem_percent - b.mem_percent; break;
-          case 'rss': cmp = a.mem_rss_mb - b.mem_rss_mb; break;
-        }
-        return procSortAsc ? cmp : -cmp;
+        const aValue = procSortSnapshot.get(a.pid) ?? processSortValue(a, procSortKey);
+        const bValue = procSortSnapshot.get(b.pid) ?? processSortValue(b, procSortKey);
+        const cmp = typeof aValue === 'string' || typeof bValue === 'string'
+          ? String(aValue).localeCompare(String(bValue))
+          : (aValue as number) - (bValue as number);
+        return (procSortAsc ? cmp : -cmp) || a.pid - b.pid;
       });
     }
 
@@ -1030,7 +1185,7 @@
 </script>
 
 <div class="module-page">
-  <PageHeader title="Monitoring" subtitle="Real-time system health and process management." icon={Activity}>
+  <PageHeader title="Monitoring" subtitle="Real-time system health and process management.">
     <TabGroup size="sm"
       tabs={[
         { id: 'resources', label: 'Resources' },
@@ -1439,7 +1594,7 @@
                                   disabled={!canSignalPid(conn.pid)}
                                   title={canSignalPid(conn.pid)
                                     ? 'Terminate the owning process'
-                                    : 'This process belongs to another user; administrator rights are required.'}
+                                    : PROCESS_PERMISSION_HINT}
                                   onclick={() => killProcess(conn.pid, conn.process_name)}
                                 >
                                   <Skull size={14} style="color: var(--color-error);" />
@@ -1510,7 +1665,7 @@
             class="toolbar-stats"
             title={`${treeVisibleProcesses.length} visible of ${filteredProcesses.length} matching (${processes.length} loaded)`}
           >
-            {treeVisibleProcesses.length} / {filteredProcesses.length}
+            Showing {treeVisibleProcesses.length} of {filteredProcesses.length}
           </div>
         </div>
 
@@ -1629,10 +1784,18 @@
                     {p.user}
                   </span>
                 </td>
-                <td class="col-cpu {p.cpu_percent > 20 ? 'text-warn' : p.cpu_percent > 50 ? 'text-danger' : ''}">
+                <td
+                  class="col-cpu util-cell {p.cpu_percent > 20 ? 'text-warn' : p.cpu_percent > 50 ? 'text-danger' : ''}"
+                  style="--util-pct: {Math.min(100, Math.max(0, p.cpu_percent))}%;"
+                  title="CPU utilization: {p.cpu_percent.toFixed(1)}%"
+                >
                   {p.cpu_percent.toFixed(1)}%
                 </td>
-                <td class="col-mem {p.mem_percent > 15 ? 'text-warn' : ''}">
+                <td
+                  class="col-mem util-cell {p.mem_percent > 15 ? 'text-warn' : ''}"
+                  style="--util-pct: {Math.min(100, Math.max(0, p.mem_percent))}%;"
+                  title="Memory utilization: {p.mem_percent.toFixed(1)}%"
+                >
                   {p.mem_percent.toFixed(1)}%
                 </td>
                 <td class="col-rss">{p.mem_rss_mb.toFixed(1)} MB</td>
@@ -1642,26 +1805,20 @@
                       <Activity size={14} style="color: var(--color-info);" />
                       Inspect Details
                     </button>
-                    {#if p.pid > 100}
-                      {#if canManageProcess(p)}
-                        <button class="menu-item danger" onclick={() => sendProcessSignal(p.pid, 15, p.name)}>
-                          <Skull size={14} style="color: var(--color-error);" />
-                          Soft Kill (SIGTERM)
-                        </button>
-                        <button class="menu-item danger" onclick={() => sendProcessSignal(p.pid, 9, p.name)}>
-                          <Skull size={14} style="color: var(--color-error);" />
-                          Force Kill (SIGKILL)
-                        </button>
-                      {:else}
-                        <button
-                          class="menu-item"
-                          disabled
-                          title="This process belongs to another user; administrator rights are required."
-                        >
-                          <Skull size={14} style="color: var(--color-text-muted);" />
-                          Signals need administrator
-                        </button>
-                      {/if}
+                    {#if canManageProcess(p)}
+                      <button class="menu-item danger" onclick={() => sendProcessSignal(p.pid, 15, p.name)}>
+                        <Skull size={14} style="color: var(--color-error);" />
+                        Soft Kill (SIGTERM)
+                      </button>
+                      <button class="menu-item danger" onclick={() => sendProcessSignal(p.pid, 9, p.name)}>
+                        <Skull size={14} style="color: var(--color-error);" />
+                        Force Kill (SIGKILL)
+                      </button>
+                    {:else}
+                      <button class="menu-item" disabled title={PROCESS_PERMISSION_HINT}>
+                        <Skull size={14} style="color: var(--color-text-muted);" />
+                        Signals unavailable
+                      </button>
                     {/if}
                   </KebabMenu>
                 </td>
@@ -1673,7 +1830,11 @@
             {#if treeVisibleProcesses.length === 0}
               <tr>
                 <td colspan="7" style="padding:32px 16px; text-align:center; color:var(--color-text-muted); font-size:13px;">
-                  No processes match the search criteria.
+                  {#if processFilter === 'high-cpu'}
+                    No processes are using at least {HIGH_CPU_THRESHOLD}% CPU right now. Clear the filter or try again on the next refresh.
+                  {:else}
+                    No processes match the search criteria.
+                  {/if}
                 </td>
               </tr>
             {/if}
@@ -1684,138 +1845,26 @@
   </div>
 </div>
 
-<svelte:window onclick={closeContextMenu} oncontextmenu={closeContextMenu} />
+<ContextMenu
+  bind:isOpen={contextMenu.open}
+  x={contextMenu.x}
+  y={contextMenu.y}
+  title={contextMenu.conn?.process_name || 'Connection'}
+  subtitle={contextMenu.conn ? `${(contextMenu.conn.protocol || '').toUpperCase()} · ${contextMenu.conn.local_address || ''}` : ''}
+  items={connectionMenuItems}
+/>
 
-{#if contextMenu.show && contextMenu.conn}
-  <div 
-    class="custom-context-menu" 
-    style="position: fixed; left: {contextMenu.x}px; top: {contextMenu.y}px; z-index: 10000;"
-    role="presentation"
-    onclick={(e) => e.stopPropagation()}
-  >
-    <button 
-      onclick={() => {
-        if (contextMenu.conn && contextMenu.conn.pid) {
-          killProcess(contextMenu.conn.pid, contextMenu.conn.process_name);
-        }
-        closeContextMenu();
-      }}
-      disabled={!canSignalPid(contextMenu.conn.pid)}
-      title={canSignalPid(contextMenu.conn.pid)
-        ? 'Terminate the owning process'
-        : 'This process belongs to another user; administrator rights are required.'}
-    >
-      <Skull size={13} style="margin-right: 8px; color: var(--color-error);" />
-      Kill Process
-    </button>
-    <button 
-      onclick={() => {
-        if (contextMenu.conn) {
-          openConnectionDetails(contextMenu.conn);
-        }
-        closeContextMenu();
-      }}
-    >
-      <TerminalSquare size={13} style="margin-right: 8px; color: var(--color-info);" />
-      Show Details
-    </button>
-  </div>
-{/if}
-
-{#if procContextMenu.show && procContextMenu.proc}
-  <div 
-    class="custom-context-menu" 
-    style="position: fixed; left: {procContextMenu.x}px; top: {procContextMenu.y}px; z-index: 10000; min-width: 230px;"
-    role="presentation"
-    onclick={(e) => e.stopPropagation()}
-  >
-    <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; gap: 8px;">
-      <span style="font-size: 12px; font-weight: 700; color: var(--color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px;" title={procContextMenu.proc.name}>
-        {procContextMenu.proc.name}
-      </span>
-      <span style="font-size: 9.5px; font-weight: 600; font-family: var(--font-mono); padding: 1px 5px; border-radius: 3px; background: rgba(0, 218, 243, 0.12); color: var(--color-accent);">
-        PID {procContextMenu.proc.pid}
-      </span>
-    </div>
-    <div style="height: 1px; background: var(--color-border); margin: 4px 0;"></div>
-
-    <button 
-      type="button"
-      onclick={() => {
-        const p = procContextMenu.proc!;
-        closeContextMenu();
-        openProcessInspector(p);
-      }}
-    >
-      <TerminalSquare size={13} style="margin-right: 8px; color: var(--color-accent);" />
-      Inspect Details
-    </button>
-
-    <button 
-      type="button"
-      onclick={() => {
-        copyPid(procContextMenu.proc!.pid);
-        closeContextMenu();
-      }}
-    >
-      <Copy size={13} style="margin-right: 8px;" />
-      Copy PID ({procContextMenu.proc.pid})
-    </button>
-
-    <button 
-      type="button"
-      onclick={() => {
-        navigator.clipboard.writeText(procContextMenu.proc!.name);
-        uiStore.addToast(`Copied process name: ${procContextMenu.proc!.name}`, 'info');
-        closeContextMenu();
-      }}
-    >
-      <Copy size={13} style="margin-right: 8px;" />
-      Copy Name
-    </button>
-
-    <button 
-      type="button"
-      onclick={() => {
-        const p = procContextMenu.proc!;
-        closeContextMenu();
-        uiStore.jumpToJournalService(p.name);
-        uiStore.setActiveTab('journal-logs');
-      }}
-    >
-      <Activity size={13} style="margin-right: 8px; color: var(--color-info);" />
-      View Unit Logs in Journalctl
-    </button>
-
-    <div style="height: 1px; background: var(--color-border); margin: 4px 0;"></div>
-
-    <button 
-      type="button"
-      onclick={() => {
-        const p = procContextMenu.proc!;
-        closeContextMenu();
-        killProcess(p.pid, p.name, 15);
-      }}
-      style="color: var(--color-warning);"
-    >
-      <Skull size={13} style="margin-right: 8px; color: var(--color-warning);" />
-      Send SIGTERM (Terminate)
-    </button>
-
-    <button 
-      type="button"
-      onclick={() => {
-        const p = procContextMenu.proc!;
-        closeContextMenu();
-        killProcess(p.pid, p.name, 9);
-      }}
-      style="color: var(--color-error);"
-    >
-      <Skull size={13} style="margin-right: 8px; color: var(--color-error);" />
-      Send SIGKILL (Force Kill)
-    </button>
-  </div>
-{/if}
+<ContextMenu
+  bind:isOpen={procContextMenu.open}
+  x={procContextMenu.x}
+  y={procContextMenu.y}
+  title={procContextMenu.proc?.name || 'Process'}
+  badge={procContextMenu.proc
+    ? { text: `PID ${procContextMenu.proc.pid}`, variant: 'info' }
+    : undefined}
+  minWidth="230px"
+  items={procMenuItems}
+/>
 
 <SideDrawer bind:isOpen={isDrawerOpen} title="Connection Details" width="450px">
   {#if selectedConnection}
@@ -1920,6 +1969,25 @@
   {#if inspectedProcess}
     <div style="display:flex; flex-direction:column; gap:16px; padding:4px;">
 
+      {#if inspectorTrail.length > 0}
+        <nav class="inspector-trail" aria-label="Process inspector history">
+          <Button
+            variant="ghost"
+            size="xs"
+            onclick={inspectorBack}
+            title="Back to {inspectorTrail[inspectorTrail.length - 1].name} (PID {inspectorTrail[inspectorTrail.length - 1].pid})"
+          >
+            <ChevronLeft size={13} style="margin-right:2px;" /> Back
+          </Button>
+          {#each inspectorTrail as previous, trailIndex (trailIndex)}
+            <ChevronRight size={12} class="trail-chevron" />
+            <span class="trail-crumb" title="{previous.name} (PID {previous.pid})">{previous.name}</span>
+          {/each}
+          <ChevronRight size={12} class="trail-chevron" />
+          <span class="trail-current" title="{inspectedProcess.name} (PID {inspectedProcess.pid})">{inspectedProcess.name}</span>
+        </nav>
+      {/if}
+
       <!-- Header Overview Card -->
       <div style="background:var(--color-bg-card); border:1px solid var(--color-border); border-radius:10px; padding:14px; display:flex; align-items:center; justify-content:space-between;">
         <div>
@@ -1931,9 +1999,37 @@
             PID: <strong style="color:var(--color-text-primary);">{inspectedProcess.pid}</strong> &nbsp;|&nbsp; PPID: <strong style="color:var(--color-text-primary);">{inspectedProcess.ppid || '1'}</strong> &nbsp;|&nbsp; User: <strong style="color:var(--color-success);">{inspectedProcess.user}</strong>
           </div>
         </div>
-        <span style="font-size:11px; font-weight:700; padding:2px 8px; border-radius:6px; font-family:var(--font-mono); background:rgba(34,197,94,0.15); color:var(--color-success);">
+        <span
+          style="font-size:11px; font-weight:700; padding:2px 8px; border-radius:6px; font-family:var(--font-mono); background:rgba(34,197,94,0.15); color:var(--color-success);"
+          title="Process state: {processStateLabel(inspectedProcess.state)}"
+        >
           {inspectedProcess.state || 'Running'}
         </span>
+      </div>
+
+      <!-- Live metrics first: they used to sit below the fold. -->
+      <div class="inspector-kpis">
+        <KpiCard
+          icon={Cpu}
+          value={`${inspectedProcess.cpu_percent.toFixed(1)}%`}
+          label="Live CPU"
+          subtext="of one core"
+          iconColor="var(--color-info)"
+        />
+        <KpiCard
+          icon={MemoryStick}
+          value={`${inspectedProcess.mem_percent.toFixed(1)}%`}
+          label="Live Memory"
+          subtext="of total RAM"
+          iconColor="var(--color-warning)"
+        />
+        <KpiCard
+          icon={HardDrive}
+          value={`${inspectedProcess.mem_rss_mb.toFixed(1)} MB`}
+          label="Resident Set (RSS)"
+          subtext="physical memory"
+          iconColor="var(--color-accent)"
+        />
       </div>
 
       <!-- Process Hierarchy & Parent/Child Tree -->
@@ -1946,12 +2042,12 @@
             <button
               type="button"
               class="action-btn danger"
-              style="font-size:11px; display:flex; align-items:center; gap:4px; padding:4px 9px; border-radius:6px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); color:var(--color-error); cursor:{inspectedProcess.owned === false ? 'not-allowed' : 'pointer'}; font-weight:600; opacity:{inspectedProcess.owned === false ? 0.45 : 1};"
+              style="font-size:11px; display:flex; align-items:center; gap:4px; padding:4px 9px; border-radius:6px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); color:var(--color-error); cursor:{canManageProcess(inspectedProcess) ? 'pointer' : 'not-allowed'}; font-weight:600; opacity:{canManageProcess(inspectedProcess) ? 1 : 0.45};"
               onclick={() => killProcessTree(inspectedProcess.pid, inspectedProcess.name)}
-              disabled={inspectedProcess.owned === false}
-              title={inspectedProcess.owned === false
-                ? 'This process belongs to another user; administrator rights are required.'
-                : `Terminate parent process and all ${inspectedChildProcesses.length} sub-processes`}
+              disabled={!canManageProcess(inspectedProcess)}
+              title={!canManageProcess(inspectedProcess)
+                ? PROCESS_PERMISSION_HINT
+                : `Terminate ${inspectedProcess.name} (PID ${inspectedProcess.pid}) and all ${inspectedChildProcesses.length} sub-processes`}
             >
               <Skull size={12} /> Kill Tree ({inspectedChildProcesses.length + 1})
             </button>
@@ -1979,7 +2075,7 @@
             <button
               type="button"
               style="font-size:11px; padding:4px 8px; border-radius:4px; background:rgba(59,130,246,0.1); border:1px solid rgba(59,130,246,0.3); color:var(--color-accent); cursor:pointer;"
-              onclick={() => openProcessInspector(inspectedParentProcess)}
+              onclick={() => navigateInspector(inspectedParentProcess)}
               title="Inspect parent process"
             >
               Inspect Parent
@@ -2011,21 +2107,20 @@
                     <button
                       type="button"
                       style="font-size:10px; padding:2px 6px; border-radius:4px; background:transparent; border:1px solid var(--color-border); color:var(--color-text-secondary); cursor:pointer;"
-                      onclick={() => openProcessInspector(child)}
+                      onclick={() => navigateInspector(child)}
                       title="Inspect child details"
                     >
                       Inspect
                     </button>
-                    {#if child.pid > 100}
-                      <button
-                        type="button"
-                        style="font-size:10px; padding:2px 6px; border-radius:4px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.2); color:var(--color-error); cursor:pointer;"
-                        onclick={() => sendProcessSignal(child.pid, 15, child.name)}
-                        title="Soft Kill child (SIGTERM)"
-                      >
-                        Kill
-                      </button>
-                    {/if}
+                    <button
+                      type="button"
+                      style="font-size:10px; padding:2px 6px; border-radius:4px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.2); color:var(--color-error); cursor:{canManageProcess(child) ? 'pointer' : 'not-allowed'}; opacity:{canManageProcess(child) ? 1 : 0.45};"
+                      onclick={() => sendProcessSignal(child.pid, 15, child.name)}
+                      disabled={!canManageProcess(child)}
+                      title={canManageProcess(child) ? 'Soft Kill child (SIGTERM)' : PROCESS_PERMISSION_HINT}
+                    >
+                      Kill
+                    </button>
                   </div>
                 </div>
               {/each}
@@ -2039,13 +2134,14 @@
         <div style="font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:var(--color-text-muted); margin-bottom:10px;">
           Process Signals
         </div>
-        {#if inspectedProcess.owned === false}
+        {#if !canManageProcess(inspectedProcess)}
           <p style="margin:0 0 10px; font-size:11px; color:var(--color-warning);">
-            This process belongs to another user. Signals and priority changes need administrator rights.
+            {PROCESS_PERMISSION_HINT}
           </p>
         {/if}
         <fieldset
-          disabled={inspectedProcess.owned === false}
+          class="signal-fieldset"
+          disabled={!canManageProcess(inspectedProcess)}
           style="display:grid; grid-template-columns:1fr 1fr; gap:8px; border:none; margin:0; padding:0; min-width:0;"
         >
           <button
@@ -2102,6 +2198,11 @@
           <span>Process Scheduling Priority (Niceness)</span>
           <span class="badge" style="font-family:var(--font-mono); font-size:11px; color:var(--color-text-primary);">{inspectedProcessPriority} ({processPriorityLabel(Number(inspectedProcessPriority))})</span>
         </div>
+        {#if !canManageProcess(inspectedProcess)}
+          <p style="margin:0 0 8px; font-size:11px; color:var(--color-warning);">
+            {PROCESS_PERMISSION_HINT}
+          </p>
+        {/if}
         <div style="display:flex; align-items:center; gap:12px;">
           <span style="font-size:11px; color:var(--color-text-muted);">-20 (Max)</span>
           <input 
@@ -2109,15 +2210,17 @@
             min={PROCESS_PRIORITY_MIN}
             max={PROCESS_PRIORITY_MAX}
             bind:value={inspectedProcessPriority}
-            disabled={inspectedProcess.owned === false}
-            style="flex:1; accent-color:var(--color-accent); cursor:{inspectedProcess.owned === false ? 'not-allowed' : 'pointer'};"
+            disabled={!canManageProcess(inspectedProcess)}
+            title={canManageProcess(inspectedProcess) ? 'Adjust scheduling priority (niceness)' : PROCESS_PERMISSION_HINT}
+            style="flex:1; accent-color:var(--color-accent); cursor:{canManageProcess(inspectedProcess) ? 'pointer' : 'not-allowed'};"
           />
           <span style="font-size:11px; color:var(--color-text-muted);">+19 (Idle)</span>
           <Button
             variant="primary"
             style="padding: 4px 10px; font-size:11px; flex-shrink:0;"
             onclick={applyRenice}
-            disabled={renicing || inspectedProcess.owned === false}
+            disabled={renicing || !canManageProcess(inspectedProcess)}
+            title={canManageProcess(inspectedProcess) ? 'Apply the selected niceness value' : PROCESS_PERMISSION_HINT}
           >
             {renicing ? 'Applying…' : 'Set Priority'}
           </Button>
@@ -2149,16 +2252,8 @@
         </div>
       </div>
 
-      <!-- Metrics Grid -->
+      <!-- Static details: live CPU/MEM/RSS now sit in the top KPI strip. -->
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-        <div style="background:var(--color-bg-card); border:1px solid var(--color-border); border-radius:8px; padding:12px;">
-          <div style="font-size:10px; color:var(--color-text-muted); text-transform:uppercase;">CPU Load</div>
-          <div style="font-size:18px; font-weight:700; color:var(--color-accent); margin-top:2px;">{inspectedProcess.cpu_percent}%</div>
-        </div>
-        <div style="background:var(--color-bg-card); border:1px solid var(--color-border); border-radius:8px; padding:12px;">
-          <div style="font-size:10px; color:var(--color-text-muted); text-transform:uppercase;">Memory (RSS)</div>
-          <div style="font-size:18px; font-weight:700; color:var(--color-warning); margin-top:2px;">{inspectedProcess.mem_rss_mb} MB ({inspectedProcess.mem_percent}%)</div>
-        </div>
         <div style="background:var(--color-bg-card); border:1px solid var(--color-border); border-radius:8px; padding:12px;">
           <div style="font-size:10px; color:var(--color-text-muted); text-transform:uppercase;">Active Threads</div>
           <div style="font-size:16px; font-weight:600; color:var(--color-text-primary); margin-top:2px;">{inspectedProcess.threads || 1}</div>
@@ -3056,34 +3151,46 @@
     padding: 2px 6px;
     border-radius: 4px;
     font-size: 11px;
-  }.text-warn { color: var(--color-warning) !important; font-weight: 600; }/* Context Menu Styles */ .custom-context-menu {
-    background: var(--color-bg-popover, var(--color-bg-card));
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.15), 0 8px 10px -6px rgba(0, 0, 0, 0.08);
-    padding: 6px;
-    min-width: 160px;
-    backdrop-filter: blur(12px);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }.custom-context-menu button {
+  }.text-warn { color: var(--color-warning) !important; font-weight: 600; }
+  /* Subtle utilization tint behind the live numbers; zero stays neutral. */
+  .col-cpu.util-cell { --util-tint: var(--color-info-muted); }
+  .col-mem.util-cell { --util-tint: var(--color-warning-muted); }
+  .util-cell {
+    background-image: linear-gradient(to right, var(--util-tint, transparent) 0 var(--util-pct, 0%), transparent var(--util-pct, 0%));
+    background-repeat: no-repeat;
+  }
+  /* Inline button colors must not make a disabled fieldset look clickable. */
+  .signal-fieldset:disabled .sig-btn {
+    background: var(--color-bg-raised) !important;
+    border-color: var(--color-border) !important;
+    color: var(--color-text-muted) !important;
+    cursor: not-allowed !important;
+  }
+  .inspector-kpis {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .inspector-trail {
     display: flex;
     align-items: center;
-    background: transparent;
-    border: none;
+    gap: 4px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--color-text-muted);
+  }
+  .inspector-trail :global(.trail-chevron) { color: var(--color-text-muted); flex-shrink: 0; }
+  .trail-crumb {
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .trail-current {
     color: var(--color-text-primary);
-    padding: 8px 12px;
-    font-size: 12px;
-    text-align: left;
-    border-radius: 6px;
-    cursor: pointer;
-    width: 100%;
-    transition: all 0.15s;
-  }.custom-context-menu button:hover:not(:disabled) {
-    background: var(--color-bg-hover);
-    color: var(--color-accent);
-  }.custom-context-menu button:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
+    font-weight: 700;
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }</style>

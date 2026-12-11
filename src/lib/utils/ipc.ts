@@ -56,7 +56,7 @@ export async function invokeSafe<T>(
     if (showToastOnError) {
       if (isSudoError(errorMessage)) {
         uiStore.showToast(
-          `⚠️ Permission Denied: This action requires elevated (sudo/root) privileges. Run the app with elevated access or check file ownership.`,
+          'Admin mode is off — turn it on in the status bar to continue',
           'warning',
           8000
         );

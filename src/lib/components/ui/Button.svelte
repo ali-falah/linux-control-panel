@@ -25,8 +25,6 @@
     if (variant !== 'default') classes.push(`btn-${variant}`);
     if (size === 'sm' || size === 'xs') classes.push('btn-sm');
     if (size === 'lg') classes.push('btn-lg');
-    if (disabled || loading) classes.push('btn-disabled');
-    if (loading) classes.push('btn-loading');
     if (className) classes.push(String(className));
     return classes.join(' ');
   });

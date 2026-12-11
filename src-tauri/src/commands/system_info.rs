@@ -1321,26 +1321,28 @@ fn get_last_boot_time() -> Option<String> {
 #[tauri::command]
 pub async fn get_system_events() -> Result<SystemEvents, String> {
     let last_boot_time = get_last_boot_time().unwrap_or_else(|| "Unknown".to_string());
-    
-    let error_output = Command::new("sh")
-        .args(["-c", "journalctl -p err -b --no-pager -q | head -n 500 | wc -l"])
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
-    let error_count = String::from_utf8_lossy(&error_output.stdout)
-        .trim()
-        .parse::<u64>()
-        .unwrap_or(0);
 
-    let warning_output = Command::new("sh")
-        .args(["-c", "journalctl -p warning -b --no-pager -q | head -n 500 | wc -l"])
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
-    let warning_count = String::from_utf8_lossy(&warning_output.stdout)
-        .trim()
-        .parse::<u64>()
-        .unwrap_or(0);
+    // Both counts come from the journal viewer's shared counter, so they cover
+    // the whole boot instead of the first 500 lines of a shell pipeline.
+    let error_count = crate::commands::journal_viewer::count_journal_entries(
+        None,
+        Some(3), // err
+        None,
+        None,
+        None,
+        Some(true), // this boot
+    )
+    .await?;
+
+    let warning_count = crate::commands::journal_viewer::count_journal_entries(
+        None,
+        Some(4), // warning, which also covers err
+        None,
+        None,
+        None,
+        Some(true),
+    )
+    .await?;
 
     Ok(SystemEvents {
         last_boot_time,
@@ -1820,4 +1822,58 @@ mod monitoring_tests {
         assert!(can_manage_uid(0, 1000));
     }
 
+}
+
+#[cfg(test)]
+mod system_events_tests {
+    use super::get_system_events;
+    use crate::commands::journal_viewer::count_journal_entries;
+
+    /// The dashboard counts must come from the shared journal counter for this
+    /// boot — priority err, and priority warning which also covers err — and
+    /// must not stop at the 500 lines the old shell pipeline allowed.
+    ///
+    /// The journal keeps growing while the test runs, so the later reference
+    /// reads may only ever be equal or larger than the command's own counts.
+    #[test]
+    fn system_event_counts_come_from_the_shared_counter() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+
+        let events = rt
+            .block_on(get_system_events())
+            .expect("the journal counts must be readable");
+        let errors = rt
+            .block_on(count_journal_entries(None, Some(3), None, None, None, Some(true)))
+            .expect("err count for this boot");
+        let warnings = rt
+            .block_on(count_journal_entries(None, Some(4), None, None, None, Some(true)))
+            .expect("warning count for this boot");
+
+        assert!(
+            events.error_count <= errors,
+            "errors must be the whole boot's err range: {} > {errors}",
+            events.error_count
+        );
+        assert!(
+            events.warning_count <= warnings,
+            "warnings must be the whole boot's warning range: {} > {warnings}",
+            events.warning_count
+        );
+        assert!(
+            events.warning_count >= events.error_count,
+            "priority warning includes err: {} warnings < {} errors",
+            events.warning_count,
+            events.error_count
+        );
+        if warnings > 500 {
+            assert!(
+                events.warning_count > 500,
+                "the count must not be capped at 500 lines: {}",
+                events.warning_count
+            );
+        }
+    }
 }

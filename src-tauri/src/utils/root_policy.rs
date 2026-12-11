@@ -1112,21 +1112,29 @@ pub const ENVIRONMENT_CONTENT_MAX: usize = 256 * 1024;
 /// The one file the `write_environment_file` helper action may publish.
 pub const ENVIRONMENT_PATH: &str = "/etc/environment";
 
-/// `/etc/environment` is data read by PAM, not a shell script. The panel
-/// validates the variables it edits itself; this helper-side policy only keeps
-/// the file readable and bounded (valid UTF-8, no NUL/CR, sane line length,
-/// size limit) so a malformed document can never reach the PAM parser. The
-/// caller is a wheel member who authenticated through PolicyKit — the path is
-/// the restriction this action adds, and it is a constant.
-pub fn validate_environment_content(content: &str) -> Result<(), String> {
-    if content.len() > ENVIRONMENT_CONTENT_MAX {
-        return Err("The environment file is too large.".to_string());
+/// The one file the `write_hosts_file` helper action may publish.
+#[cfg(not(feature = "test-fixture"))]
+pub const HOSTS_FILE: &str = "/etc/hosts";
+#[cfg(feature = "test-fixture")]
+pub const HOSTS_FILE: &str = "/tmp/lcp-admin-test-fixture/etc/hosts";
+
+/// Upper bound for hosts-file content; shared with the helper so its
+/// `write_hosts_file` action imposes the same stdin limit.
+pub const HOSTS_CONTENT_MAX: usize = 256 * 1024;
+
+/// Bounded, line-oriented data check shared by the two privileged actions
+/// whose files are data (read by PAM/the resolver), not shell scripts. The
+/// authenticated caller's content is accepted as-is; the pinned destination
+/// is the restriction each action adds.
+fn validate_plain_data_document(content: &str, max: usize, what: &str) -> Result<(), String> {
+    if content.len() > max {
+        return Err(format!("The {what} is too large."));
     }
     if content.contains('\0') {
-        return Err("The environment file must not contain NUL bytes.".to_string());
+        return Err(format!("The {what} must not contain NUL bytes."));
     }
     if content.contains('\r') {
-        return Err("The environment file must use LF line endings.".to_string());
+        return Err(format!("The {what} must use LF line endings."));
     }
     for (index, line) in content.lines().enumerate() {
         if line.len() > 8192 {
@@ -1134,6 +1142,25 @@ pub fn validate_environment_content(content: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `/etc/environment` is data read by PAM, not a shell script. The panel
+/// validates the variables it edits itself; this helper-side policy only keeps
+/// the file readable and bounded so a malformed document can never reach the
+/// PAM parser. The caller is a wheel member who authenticated through
+/// PolicyKit — the path is the restriction this action adds, and it is a
+/// constant.
+pub fn validate_environment_content(content: &str) -> Result<(), String> {
+    validate_plain_data_document(content, ENVIRONMENT_CONTENT_MAX, "environment file")
+}
+
+/// `/etc/hosts` is data read by the resolver, not a shell script. The hosts
+/// editor validates its structured entries app-side; this helper-side policy
+/// keeps the document bounded and free of control bytes so a malformed file
+/// can never reach the resolver. As with `/etc/environment`, the destination
+/// is a constant — no caller-supplied path reaches this action.
+pub fn validate_hosts_content(content: &str) -> Result<(), String> {
+    validate_plain_data_document(content, HOSTS_CONTENT_MAX, "hosts file")
 }
 
 // ─── Repository content policy (F-2) ─────────────────────────────────────────
@@ -1145,20 +1172,24 @@ pub fn validate_environment_content(content: &str) -> Result<(), String> {
 // before a privileged write may see it.
 
 /// Upper bound for a repository file's content — shared with the helper, so
-/// its (not yet registered) `write_repo_file` action can impose the same
-/// stdin limit.
+/// its `write_repo_file` action imposes the same stdin limit.
 pub const REPO_CONTENT_MAX: usize = 256 * 1024;
 
 /// The directories a repository file may live in. `--features test-fixture`
 /// builds of the helper see their fixture twins, so the write-repo-file
 /// action core can be exercised on temporary directories.
 #[cfg(not(feature = "test-fixture"))]
-pub(crate) const REPO_ALLOWED_DIRS: [&str; 3] =
-    ["/etc/yum.repos.d", "/etc/dnf", "/etc/apt/sources.list.d"];
+pub(crate) const REPO_ALLOWED_DIRS: [&str; 4] = [
+    "/etc/yum.repos.d",
+    "/etc/dnf",
+    "/etc/dnf/repos.d",
+    "/etc/apt/sources.list.d",
+];
 #[cfg(feature = "test-fixture")]
-pub(crate) const REPO_ALLOWED_DIRS: [&str; 3] = [
+pub(crate) const REPO_ALLOWED_DIRS: [&str; 4] = [
     "/tmp/lcp-admin-test-fixture/etc/yum.repos.d",
     "/tmp/lcp-admin-test-fixture/etc/dnf",
+    "/tmp/lcp-admin-test-fixture/etc/dnf/repos.d",
     "/tmp/lcp-admin-test-fixture/etc/apt/sources.list.d",
 ];
 
@@ -1218,22 +1249,95 @@ pub fn repo_override_id_valid(repo_id: &str) -> bool {
         })
 }
 
-/// Repo id prefixes that identify the distribution's own repository families.
-///
-/// Real ids in these families vary by release and by variant
-/// (`fedora`, `fedora-source`, `updates-testing-debuginfo`, …), so the
-/// predicate matches the family prefix rather than an exact list. A repository
-/// with one of these ids is never deletable from the panel, wherever its file
-/// happens to live: removing it can leave the host without working updates.
-pub const PROTECTED_REPO_ID_PREFIXES: [&str; 3] = ["fedora", "updates", "rpmfusion-"];
+/// The distribution's own repository ids. An explicit set, not raw prefix
+/// matching: `fedora-mytool` and `updates-mytool` are third-party ids and must
+/// stay deletable, while `fedora-source` and `updates-testing-debuginfo` are
+/// real distribution repositories and never are.
+pub const PROTECTED_REPO_IDS: &[&str] = &[
+    "fedora",
+    "fedora-source",
+    "fedora-debuginfo",
+    "fedora-cisco-openh264",
+    "fedora-container",
+    "fedora-modular",
+    "fedora-modular-source",
+    "updates",
+    "updates-source",
+    "updates-debuginfo",
+    "updates-testing",
+    "updates-testing-source",
+    "updates-testing-debuginfo",
+    "updates-modular",
+    "updates-modular-source",
+    "rpmfusion-free",
+    "rpmfusion-free-updates",
+    "rpmfusion-free-updates-testing",
+    "rpmfusion-nonfree",
+    "rpmfusion-nonfree-updates",
+    "rpmfusion-nonfree-updates-testing",
+    "rpmfusion-nonfree-steam",
+    "rpmfusion-nonfree-steam-source",
+];
 
 /// True when `repo_id` belongs to a distribution repository family.
 pub fn repo_id_is_protected(repo_id: &str) -> bool {
     let id = repo_id.trim();
-    !id.is_empty()
-        && PROTECTED_REPO_ID_PREFIXES
-            .iter()
-            .any(|prefix| id.starts_with(prefix))
+    PROTECTED_REPO_IDS.contains(&id)
+}
+
+/// Package names that ship the host's own repository files. A file owned by
+/// one of these is distribution-managed even when dnf5 reports it from a
+/// user-writable directory.
+const DISTRO_REPO_PACKAGE_OWNERS: &[&str] = &[
+    "fedora-repos",
+    "fedora-release",
+    "redhat-release",
+    "centos-release",
+    "rocky-release",
+    "almalinux-release",
+    "opensuse-release",
+    "sles-release",
+];
+
+/// Where a repository entry comes from, as shown in the UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepoOrigin {
+    Distribution,
+    ThirdParty,
+    User,
+}
+
+impl RepoOrigin {
+    /// The exact values carried by `RepoEntry.origin`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Distribution => "distribution",
+            Self::ThirdParty => "third-party",
+            Self::User => "user",
+        }
+    }
+}
+
+/// Classify a repository from the signals verified without root rights: the
+/// config file path, its owning package and the distribution's repo ids.
+/// A vendor package (for example `google-chrome-stable` from dl.google.com) is
+/// third-party, never distribution-owned.
+pub fn classify_repo_origin(
+    repo_id: &str,
+    file_path: &str,
+    package_owner: Option<&str>,
+) -> RepoOrigin {
+    if repo_id_is_protected(repo_id)
+        || package_owner.is_some_and(|owner| DISTRO_REPO_PACKAGE_OWNERS.contains(&owner))
+    {
+        RepoOrigin::Distribution
+    } else if package_owner.is_some() {
+        RepoOrigin::ThirdParty
+    } else if is_system_owned_repo_path(file_path) {
+        RepoOrigin::Distribution
+    } else {
+        RepoOrigin::User
+    }
 }
 
 /// Upper bound for `[section]` ids.
@@ -1562,13 +1666,86 @@ fn is_safe_apt_component_token(token: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
 }
 
+/// The id of an INI section header line, when `line` is one.
+fn repo_section_header_id(line: &str) -> Option<&str> {
+    line.trim()
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+}
+
+/// Section ids present in a `.repo` file, in file order.
+pub fn repo_section_ids(content: &str) -> Vec<&str> {
+    content
+        .lines()
+        .filter_map(repo_section_header_id)
+        .collect()
+}
+
+/// Remove exactly one `[section_id]` block, preserving every other byte.
+///
+/// Returns `None` when the target header is absent. A duplicate header left in
+/// the result is not stripped: callers must treat it as an error so the wrong
+/// section can never be silently rewritten.
+pub fn repo_section_removed_content(content: &str, section_id: &str) -> Option<String> {
+    let mut start = None;
+    let mut offset = 0usize;
+    for line in content.split_inclusive('\n') {
+        if repo_section_header_id(line) == Some(section_id) {
+            start = Some(offset);
+            break;
+        }
+        offset += line.len();
+    }
+    let start = start?;
+
+    let mut end = content.len();
+    let mut search = start;
+    for line in content[start..].split_inclusive('\n') {
+        if search > start && repo_section_header_id(line).is_some() {
+            end = search;
+            break;
+        }
+        search += line.len();
+    }
+    Some(format!("{}{}", &content[..start], &content[end..]))
+}
+
+/// A deletion-only rewrite: every remaining line was already in the root-owned
+/// file, in the same order, and no protected section disappeared. Such a write
+/// cannot introduce an unsafe directive — it only removes lines — so it passes
+/// even when an untouched sibling predates the signature policy.
+fn repo_content_is_deletion_of_existing(path: &str, content: &str) -> bool {
+    let Ok(existing) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    if content.is_empty() || content.len() > existing.len() {
+        return false;
+    }
+    let mut old_lines = existing.lines();
+    for line in content.lines() {
+        if !old_lines.any(|candidate| candidate == line) {
+            return false;
+        }
+    }
+    let remaining = repo_section_ids(content);
+    repo_section_ids(&existing)
+        .iter()
+        .filter(|id| repo_id_is_protected(id))
+        .all(|id| remaining.contains(id))
+}
+
 /// Validate the full text of a `.repo`, `.list` or `.sources` repository file
 /// before a privileged write may replace it with root authority.
 ///
 /// The extension decides the grammar (dnf INI, deb flat lines, deb822
 /// key/value stanzas); anything the panel does not write is rejected with a
-/// line-local message instead of silently replaced.
+/// line-local message instead of silently replaced. A pure deletion from an
+/// existing file is checked against that file instead: untouched lines are
+/// kept verbatim, including directives this policy would not write anew.
 pub fn ensure_repo_file_content(path: &str, content: &str) -> Result<(), String> {
+    if repo_content_is_deletion_of_existing(path, content) {
+        return Ok(());
+    }
     if content.len() > REPO_CONTENT_MAX {
         return Err("The repository file is too large.".to_string());
     }
@@ -1595,7 +1772,7 @@ fn validate_dnf_repo_content(content: &str) -> Result<(), String> {
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
             continue;
         }
-        if let Some(section) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if let Some(section) = repo_section_header_id(trimmed) {
             sections += 1;
             if sections > 64 {
                 return Err("The repository file has too many sections.".to_string());
@@ -3680,6 +3857,38 @@ const READER_DENIED_PREFIXES: &[&str] = &[
     "/root",
 ];
 
+// ─── audit-log read action (fixed root-owned logs) ────────────────────────────
+//
+// The two panel fallbacks used to read fixed logs through `pkexec bash -c`.
+// They now name one helper action with a selector; no caller-supplied path,
+// count or command reaches the privileged side.
+
+/// The one named action for the panel's fixed root-owned log reads.
+pub const READ_AUDIT_LOG_ACTION: &str = "read_audit_log";
+/// Selector for the auth log fallback (`secure`, then `auth.log`).
+pub const AUDIT_LOG_AUTH_SELECTOR: &str = "auth";
+/// Selector for the command-audit log fallback.
+pub const AUDIT_LOG_AUDIT_SELECTOR: &str = "audit";
+/// Both fallbacks show only the newest this-many lines.
+pub const AUDIT_LOG_LINE_LIMIT: usize = 20_000;
+/// Printed by the auth fallback when neither auth log can be read.
+pub const AUTH_FALLBACK_SENTINEL: &str = "__FALLBACK__";
+
+/// Auth log candidates in the panel's fallback precedence order.
+#[cfg(not(feature = "test-fixture"))]
+pub const AUTH_LOG_PATHS: [&str; 2] = ["/var/log/secure", "/var/log/auth.log"];
+#[cfg(feature = "test-fixture")]
+pub const AUTH_LOG_PATHS: [&str; 2] = [
+    "/tmp/lcp-admin-test-fixture/var/log/secure",
+    "/tmp/lcp-admin-test-fixture/var/log/auth.log",
+];
+
+/// The command-audit log the panel falls back to.
+#[cfg(not(feature = "test-fixture"))]
+pub const AUDIT_LOG_PATH: &str = "/var/log/audit/audit.log";
+#[cfg(feature = "test-fixture")]
+pub const AUDIT_LOG_PATH: &str = "/tmp/lcp-admin-test-fixture/var/log/audit/audit.log";
+
 /// The panel's own log directory inside any user's home (the XDG config
 /// location). A user-owned directory; its contents are only the panel's log.
 fn panel_log_path(path: &str) -> bool {
@@ -4100,8 +4309,10 @@ pub const HELPER_CLEAR_VALUE: &str = "__LCP_CLEAR__";
 // `pub(crate)` so helper/src/main.rs (which includes this file by path) can
 // assert its ROOT_ACTIONS gate list never drifts from this validation list.
 pub(crate) const HELPER_ACTIONS: &[&str] = &[
-    "admin_keep", "install_polkit_rule", "read_user_ssh_keys", "write_user_ssh_keys",
-    "write_profile_sh", "write_environment_file", "restore_profile_sh",
+    "admin_keep", "install_polkit_rule", "read_user_ssh_keys", READ_AUDIT_LOG_ACTION,
+    "write_user_ssh_keys",
+    "write_profile_sh", "write_environment_file", "write_hosts_file", "write_repo_file",
+    "restore_profile_sh",
     "nginx_config_install", "nginx_config_backup", "nginx_restore_backup",
     "nginx_link_site", "nginx_unlink_site", "nginx_config_remove",
     "nginx_www_fs", "nginx_www_install",
@@ -4671,7 +4882,7 @@ fn check_helper_action(args: &[String]) -> Result<(), String> {
             "this action does not exist",
         ));
     }
-    if action == "write_environment_file" {
+    if action == "write_environment_file" || action == "write_hosts_file" {
         if args.len() != 1 {
             return Err(operand_not_allowed(
                 "lcp-admin",
@@ -4679,6 +4890,35 @@ fn check_helper_action(args: &[String]) -> Result<(), String> {
                 "this action takes no arguments (the content arrives on stdin)",
             ));
         }
+        return Ok(());
+    }
+    if action == READ_AUDIT_LOG_ACTION {
+        let [_, selector] = args else {
+            return Err(operand_not_allowed(
+                "lcp-admin",
+                action,
+                "this action takes exactly one log selector: auth or audit",
+            ));
+        };
+        if selector != AUDIT_LOG_AUTH_SELECTOR && selector != AUDIT_LOG_AUDIT_SELECTOR {
+            return Err(operand_not_allowed(
+                "lcp-admin",
+                selector,
+                "the log selector must be auth or audit",
+            ));
+        }
+        return Ok(());
+    }
+    if action == "write_repo_file" {
+        let [_, path] = args else {
+            return Err(operand_not_allowed(
+                "lcp-admin",
+                action,
+                "this action takes exactly one repository file path",
+            ));
+        };
+        ensure_repo_file_path(path)
+            .map_err(|reason| operand_not_allowed("lcp-admin", path, &reason))?;
         return Ok(());
     }
     if action == "audit_setup" {
@@ -6425,9 +6665,11 @@ mod firewall_ordering_tests {
 #[cfg(test)]
 mod argument_policy_tests {
     use super::{
-        ensure_arguments_for_program as check, ensure_program_allowed, is_system_owned_repo_path,
-        is_uuid, nmcli_import_allowed_dirs, nmcli_import_path_valid, repo_id_is_protected,
-        repo_override_id_valid, repo_override_option_valid, HELPER_CLEAR_VALUE,
+        classify_repo_origin, ensure_arguments_for_program as check, ensure_program_allowed,
+        is_system_owned_repo_path, is_uuid, nmcli_import_allowed_dirs, nmcli_import_path_valid,
+        repo_id_is_protected, repo_override_id_valid, repo_override_option_valid,
+        AUDIT_LOG_AUTH_SELECTOR, AUDIT_LOG_AUDIT_SELECTOR, HELPER_CLEAR_VALUE,
+        READ_AUDIT_LOG_ACTION, REPO_ALLOWED_DIRS, RepoOrigin,
     };
 
     #[test]
@@ -6500,6 +6742,43 @@ mod argument_policy_tests {
         ));
         // COPR ids mention the word but do not start with a protected family
         assert!(!repo_id_is_protected("my-fedora-mirror"));
+        assert!(!repo_id_is_protected("fedora-mytool"));
+        assert!(!repo_id_is_protected("updates-mytool"));
+        assert!(!repo_id_is_protected("rpmfusion-mytool"));
+    }
+
+    #[test]
+    fn repo_origin_uses_path_package_owner_and_distro_ids() {
+        let user_dir = "/etc/yum.repos.d/user.repo";
+        let distro_dir = "/usr/share/dnf5/repos.d/fedora.repo";
+
+        assert_eq!(
+            classify_repo_origin("fedora", user_dir, None),
+            RepoOrigin::Distribution
+        );
+        assert_eq!(
+            classify_repo_origin("my-tool", distro_dir, None),
+            RepoOrigin::Distribution
+        );
+        assert_eq!(
+            classify_repo_origin("my-tool", user_dir, Some("fedora-repos")),
+            RepoOrigin::Distribution
+        );
+        assert_eq!(
+            classify_repo_origin("google-chrome", user_dir, Some("google-chrome-stable")),
+            RepoOrigin::ThirdParty
+        );
+        assert_eq!(
+            classify_repo_origin("google-chrome", distro_dir, Some("google-chrome-stable")),
+            RepoOrigin::ThirdParty
+        );
+        assert_eq!(
+            classify_repo_origin("fedora-mytool", user_dir, None),
+            RepoOrigin::User
+        );
+        assert_eq!(RepoOrigin::Distribution.as_str(), "distribution");
+        assert_eq!(RepoOrigin::ThirdParty.as_str(), "third-party");
+        assert_eq!(RepoOrigin::User.as_str(), "user");
     }
 
     #[test]
@@ -7148,11 +7427,23 @@ mod argument_policy_tests {
         refused("lcp-admin", &["some_other_action"]);
         refused("lcp-admin", &["-rf", "/x"]);
         refused("lcp-admin", &["/usr/bin/dnf"]);
-        // `write_repo_file` exists in the helper source (STEP 3B scope C) but
-        // is deliberately NOT registered as an action yet: until it is
-        // explicitly enabled in a later step, both gates must keep it
-        // fail-closed at dispatch.
-        refused("lcp-admin", &["write_repo_file", "/etc/yum.repos.d/x.repo"]);
+        // The fixed-log read takes only the two named selectors.
+        ok("lcp-admin", &[READ_AUDIT_LOG_ACTION, AUDIT_LOG_AUTH_SELECTOR]);
+        ok("lcp-admin", &[READ_AUDIT_LOG_ACTION, AUDIT_LOG_AUDIT_SELECTOR]);
+        refused("lcp-admin", &[READ_AUDIT_LOG_ACTION]);
+        refused("lcp-admin", &[READ_AUDIT_LOG_ACTION, "/etc/shadow"]);
+        refused(
+            "lcp-admin",
+            &[READ_AUDIT_LOG_ACTION, AUDIT_LOG_AUTH_SELECTOR, "extra"],
+        );
+
+        // The two file-write actions take only validated destinations.
+        ok("lcp-admin", &["write_hosts_file"]);
+        refused("lcp-admin", &["write_hosts_file", "extra"]);
+        let repo = format!("{}/fixture.repo", REPO_ALLOWED_DIRS[0]);
+        ok("lcp-admin", &["write_repo_file", &repo]);
+        refused("lcp-admin", &["write_repo_file", "/etc/shadow"]);
+        refused("lcp-admin", &["write_repo_file"]);
     }
 
     // ── nmcli helper action dispatch validation ──
@@ -7637,7 +7928,10 @@ mod profile_sh_policy_tests {
 
 #[cfg(test)]
 mod repo_content_policy_tests {
-    use super::{count_enabled_repos_in_content, ensure_repo_file_content, repo_url_https_only};
+    use super::{
+        count_enabled_repos_in_content, ensure_repo_file_content, repo_section_ids,
+        repo_section_removed_content, repo_url_https_only,
+    };
 
     fn ok_file(path: &str, content: &str) {
         if let Err(reason) = ensure_repo_file_content(path, content) {
@@ -7657,6 +7951,38 @@ mod repo_content_policy_tests {
         gpgkey=https://download.fedoraproject.org/pub/fedora/linux/RPM-GPG-KEY-fedora\n\
         gpgcheck=1\n\
         enabled=1\n";
+
+    #[test]
+    fn section_removal_preserves_every_other_byte() {
+        let content = "[first]\nbaseurl=https://one.example/r\ngpgcheck=0\n\n[second]\nbaseurl=https://two.example/r\ngpgcheck=1\n";
+        assert_eq!(repo_section_ids(content), vec!["first", "second"]);
+        let remaining = repo_section_removed_content(content, "first").unwrap();
+        assert_eq!(
+            remaining,
+            "[second]\nbaseurl=https://two.example/r\ngpgcheck=1\n"
+        );
+        assert_eq!(repo_section_removed_content(content, "missing"), None);
+    }
+
+    #[test]
+    fn deletion_of_an_existing_file_keeps_untouched_weak_siblings() {
+        let path = "/tmp/lcp-admin-test-fixture/etc/yum.repos.d/deletion-only.repo";
+        std::fs::create_dir_all("/tmp/lcp-admin-test-fixture/etc/yum.repos.d").unwrap();
+        let original = "[target]\nbaseurl=https://one.example/r\ngpgcheck=1\n\n[sibling]\nbaseurl=https://two.example/r\ngpgcheck=0\n";
+        std::fs::write(path, original).unwrap();
+        let remaining = repo_section_removed_content(original, "target").unwrap();
+
+        // The untouched gpgcheck=0 sibling is pre-existing, not introduced by
+        // this write, so the deletion must pass the shared validator.
+        ok_file(path, &remaining);
+        // A new weak directive is still refused.
+        refused_file(
+            path,
+            &format!("{remaining}gpgcheck=0\n"),
+            "a newly introduced gpgcheck=0",
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn valid_repo_content_passes() {
@@ -9766,5 +10092,23 @@ mod environment_content_tests {
         assert!(validate_environment_content("FOO=a\rb\n").is_err());
         assert!(validate_environment_content(&format!("FOO={}\n", "x".repeat(9000))).is_err());
         assert!(validate_environment_content(&"#\n".repeat(ENVIRONMENT_CONTENT_MAX / 2 + 1)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod hosts_content_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_the_documents_the_hosts_editor_writes() {
+        let content = "# Local hosts\n\n127.0.0.1\tlocalhost localhost.localdomain\n::1\tlocalhost\n";
+        assert!(validate_hosts_content(content).is_ok());
+    }
+
+    #[test]
+    fn refuses_control_characters_and_oversized_documents() {
+        assert!(validate_hosts_content("127.0.0.1\tlocalhost\0evil\n").is_err());
+        assert!(validate_hosts_content("127.0.0.1\tlocalhost\r\n").is_err());
+        assert!(validate_hosts_content(&"#\n".repeat(HOSTS_CONTENT_MAX / 2 + 1)).is_err());
     }
 }

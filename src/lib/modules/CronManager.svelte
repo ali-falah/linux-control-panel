@@ -334,7 +334,7 @@
 </script>
 
 <div class="module-page">
-  <PageHeader title="Scheduled Tasks" subtitle="Cron jobs and systemd timers on this machine" icon={Clock}>
+  <PageHeader title="Scheduled Tasks" subtitle="Cron jobs and systemd timers on this machine">
     <TabGroup
       size="sm"
       tabs={[

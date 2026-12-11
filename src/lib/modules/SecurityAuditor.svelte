@@ -833,7 +833,7 @@
 
 <!-- ── Markup ──────────────────────────────────────────────────────────────── -->
 <div class="module-page security-auditor">
-  <PageHeader title="Security Auditor" subtitle="System Hardening &amp; Security Audit" icon={Shield}>
+  <PageHeader title="Security Auditor" subtitle="System Hardening &amp; Security Audit">
     <TabGroup
       size="sm"
       class="header-tabs"

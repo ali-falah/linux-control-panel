@@ -212,7 +212,7 @@
   <PageHeader
     title="Environment"
     subtitle="System-wide variables from /etc/environment"
-    icon={FileText}
+   
   >
     {#if invalidRows.length > 0 || duplicateKeys.length > 0}
       <Badge variant="error">Needs attention</Badge>

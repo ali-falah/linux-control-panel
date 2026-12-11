@@ -9,9 +9,11 @@
   import TabGroup from '../components/ui/TabGroup.svelte';
   import Table from '../components/ui/Table.svelte';
   import FilterChips from '../components/ui/FilterChips.svelte';
+  import ToggleButton from '../components/ui/ToggleButton.svelte';
   import SideDrawer from '../components/SideDrawer.svelte';
 
   import { invoke } from '@tauri-apps/api/core';
+  import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import {
     HardDrive, Cpu, RefreshCw, Monitor, Network, MemoryStick, Usb, Settings,
     ShieldCheck, Thermometer, Clock, Database, Activity, Play, ShieldAlert,
@@ -41,6 +43,25 @@
   let activeClass = $state('all');
   let lastScanned = $state<Date | null>(null);
   let listError = $state('');
+
+  // Live inventory: hotplug events refresh quietly; polling is the fallback.
+  let liveEnabled = $state(true);
+  let pollingMode = $state(false);
+  let newDeviceKeys = $state<Set<string>>(new Set());
+  let hotplugTimer: ReturnType<typeof setTimeout> | null = null;
+  let newBadgeTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let unlistenHotplug: UnlistenFn | null = null;
+  let unlistenStatus: UnlistenFn | null = null;
+  let liveToken = 0;
+  let liveActive = false;
+  let refreshBusy = false;
+
+  interface HotplugPayload {
+    action: 'add' | 'remove' | 'change';
+    subsystem: string;
+    devpath: string;
+  }
 
   // Selected device + driver context for the details drawer.
   let selectedDevice = $state<any>(null);
@@ -165,6 +186,18 @@
     return Array.isArray(value) ? value.join(', ') : value ? String(value) : '';
   }
 
+  // Hotplug diffs must not treat a renumbered input node as a different device:
+  // unplugging one USB device reshuffles /dev/input numbers for unrelated
+  // devices. Keep the identity stable and ignore volatile bus/logical names.
+  function hotplugIdentity(dev: any): string {
+    if (dev.class === 'input') {
+      return ['input', dev.vendor, dev.product || dev.description].filter(Boolean).join('|');
+    }
+    if (dev.serial) return `serial:${dev.serial}`;
+    if (dev.handle) return `handle:${dev.handle}`;
+    return ['device', dev.class, dev.vendor, dev.product, dev.id].filter(Boolean).join('|');
+  }
+
   function devicePrimary(dev: any): string {
     return dev.product || dev.description || dev.id || classLabel(dev.class);
   }
@@ -229,15 +262,15 @@
     }
   });
 
-  function applyInventory(raw: any) {
+  function applyInventory(raw: any): any[] {
     allDevices = flattenLshw(raw).sort(compareDevices);
     lastScanned = new Date();
     listLoaded = true;
 
     // Keep an open drawer pointed at the same hardware after a rescan.
     if (selectedDevice) {
-      const key = deviceKey(selectedDevice);
-      const refreshed = allDevices.find((dev) => deviceKey(dev) === key) ?? null;
+      const key = hotplugIdentity(selectedDevice);
+      const refreshed = allDevices.find((dev) => hotplugIdentity(dev) === key) ?? null;
       if (refreshed) {
         selectedDevice = refreshed;
         const slot = pciSlot(refreshed);
@@ -247,6 +280,7 @@
         selectedDevice = null;
       }
     }
+    return allDevices;
   }
 
   async function loadData() {
@@ -268,6 +302,143 @@
       statusStore.clearBusy();
     }
   }
+
+  function markNewDevices(devices: any[]) {
+    const keys = new Set(newDeviceKeys);
+    for (const dev of devices) keys.add(hotplugIdentity(dev));
+    newDeviceKeys = keys;
+    if (newBadgeTimer) clearTimeout(newBadgeTimer);
+    newBadgeTimer = setTimeout(() => {
+      newDeviceKeys = new Set();
+      newBadgeTimer = null;
+    }, 8000);
+  }
+
+  // Refresh without the busy/loading state of a manual Rescan.
+  async function refreshQuietly() {
+    if (refreshBusy) return;
+    refreshBusy = true;
+    try {
+      const jsonStr: string = await invoke('device_get_all');
+      const previous = allDevices;
+      const next = applyInventory(JSON.parse(jsonStr));
+      const previousKeys = new Set(previous.map(hotplugIdentity));
+      const nextKeys = new Set(next.map(hotplugIdentity));
+      const added = next.filter((dev) => !previousKeys.has(hotplugIdentity(dev)));
+      if (added.length > 0) {
+        markNewDevices(added);
+        const names = added.map((dev) => devicePrimary(dev));
+        if (added.length === 1) {
+          uiStore.addToast(`${names[0]} connected`, 'success');
+        } else {
+          const listed = names.slice(0, 3).join(', ');
+          const more = names.length > 3 ? ` (+${names.length - 3} more)` : '';
+          uiStore.addToast(`${added.length} devices connected: ${listed}${more}`, 'success');
+        }
+      }
+      const removed = previous.filter((dev) => !nextKeys.has(hotplugIdentity(dev)));
+      if (removed.length === 1) {
+        uiStore.addToast(`${devicePrimary(removed[0])} disconnected`, 'info');
+      } else if (removed.length > 1) {
+        const names = removed.map((dev) => devicePrimary(dev));
+        const listed = names.slice(0, 3).join(', ');
+        const more = names.length > 3 ? ` (+${names.length - 3} more)` : '';
+        uiStore.addToast(`${removed.length} devices disconnected: ${listed}${more}`, 'info');
+      }
+      statusStore.setLastCommand('lshw -json', 0, true);
+    } catch (e) {
+      console.error(e);
+      statusStore.setLastCommand('lshw -json', 1, false);
+    } finally {
+      refreshBusy = false;
+    }
+  }
+
+  function scheduleHotplugRefresh() {
+    if (hotplugTimer) clearTimeout(hotplugTimer);
+    hotplugTimer = setTimeout(() => {
+      hotplugTimer = null;
+      void refreshQuietly();
+    }, 400);
+  }
+
+  function startPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(() => void refreshQuietly(), 4000);
+    void refreshQuietly();
+  }
+
+  function stopPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    pollingMode = false;
+  }
+
+  function stopLive() {
+    liveToken += 1;
+    const wasActive = liveActive;
+    liveActive = false;
+    if (hotplugTimer) {
+      clearTimeout(hotplugTimer);
+      hotplugTimer = null;
+    }
+    stopPolling();
+    if (unlistenHotplug) {
+      unlistenHotplug();
+      unlistenHotplug = null;
+    }
+    if (unlistenStatus) {
+      unlistenStatus();
+      unlistenStatus = null;
+    }
+    if (wasActive) void invoke('device_stop_hotplug_monitor').catch(() => {});
+  }
+
+  function enterPollingMode() {
+    stopLive();
+    pollingMode = true;
+    startPolling();
+  }
+
+  async function startLive() {
+    if (liveActive) return;
+    liveActive = true;
+    const token = ++liveToken;
+    try {
+      await invoke('device_start_hotplug_monitor');
+    } catch (e) {
+      if (token === liveToken) {
+        console.warn('Hotplug monitor unavailable; falling back to polling', e);
+        enterPollingMode();
+      }
+      return;
+    }
+    if (token !== liveToken) {
+      void invoke('device_stop_hotplug_monitor').catch(() => {});
+      return;
+    }
+
+    void listen<HotplugPayload>('device-hotplug', (event) => {
+      if (token === liveToken) scheduleHotplugRefresh();
+    }).then((stop) => {
+      if (token === liveToken) unlistenHotplug = stop;
+      else stop();
+    }).catch((e) => console.warn('Could not subscribe to hotplug events', e));
+
+    void listen<string>('device-monitor-status', (event) => {
+      if (token === liveToken && event.payload === 'stopped') enterPollingMode();
+    }).then((stop) => {
+      if (token === liveToken) unlistenStatus = stop;
+      else stop();
+    }).catch((e) => console.warn('Could not subscribe to hotplug status', e));
+  }
+
+  $effect(() => {
+    if (activeTab === 'list' && liveEnabled) startLive();
+    else stopLive();
+  });
 
   async function loadDetailedData() {
     if (detailedLoading) return;
@@ -763,7 +934,14 @@
     selfTestLive = false;
   }
 
-  onDestroy(stopSelfTestPolling);
+  onDestroy(() => {
+    stopSelfTestPolling();
+    stopLive();
+    if (newBadgeTimer) {
+      clearTimeout(newBadgeTimer);
+      newBadgeTimer = null;
+    }
+  });
 
   function formatNvmeUnits(units: unknown): string {
     const value = Number(units);
@@ -850,7 +1028,7 @@
 </script>
 
 <div class="module-page">
-  <PageHeader title="Device Manager" icon={HardDrive} description="Hardware inventory, disk diagnostics & motherboard topology">
+  <PageHeader title="Device Manager" description="Hardware inventory, disk diagnostics & motherboard topology">
     <TabGroup size="sm"
       tabs={[
         { id: 'list', label: 'Device Inventory' },
@@ -883,6 +1061,11 @@
             Scanned {lastScanned.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </span>
         {/if}
+        {#if pollingMode}
+          <Badge variant="warning" title="Hotplug events are unavailable; the inventory is refreshed every 4 seconds">
+            Polling mode
+          </Badge>
+        {/if}
         <Button
           variant="ghost"
           size="sm"
@@ -898,6 +1081,14 @@
             Detailed scan
           {/if}
         </Button>
+        <ToggleButton
+          bind:active={liveEnabled}
+          icon={Activity}
+          activeLabel="Live"
+          inactiveLabel="Paused"
+          activeTitle="Live updates are on"
+          inactiveTitle="Resume live hotplug updates"
+        />
         <button
           class="header-refresh-btn"
           onclick={loadData}
@@ -967,7 +1158,12 @@
                   >
                     <span class="device-table-icon"><Icon size={14} /></span>
                     <span class="device-table-text">
-                      <span class="device-table-name">{devicePrimary(dev)}</span>
+                      <span class="device-table-name-row">
+                        <span class="device-table-name">{devicePrimary(dev)}</span>
+                        {#if newDeviceKeys.has(hotplugIdentity(dev))}
+                          <Badge variant="success" style="font-size: 9px;">New</Badge>
+                        {/if}
+                      </span>
                       {#if deviceSecondary(dev)}
                         <span class="device-table-sub">{deviceSecondary(dev)}</span>
                       {/if}
@@ -1708,17 +1904,18 @@
     flex-shrink: 0;
   }
 
-  /* Topology: outer area is the scroll container */
+  /* Topology: each card scrolls its own list, not the shared outer area */
   .topology-scroll-area {
     min-height: 0;
+    overflow: hidden;
   }
 
   .topology-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
     gap: 16px;
-    /* fill the scroll container so cards stretch even when content is short */
-    min-height: 100%;
+    height: 100%;
+    min-height: 0;
     align-items: stretch;
   }
 
@@ -1726,7 +1923,7 @@
   .topo-card {
     display: flex;
     flex-direction: column;
-    /* no max-height — card fills available height naturally */
+    min-height: 0;
   }
 
   .topo-card .topo-list {
@@ -2076,6 +2273,13 @@
     display: flex;
     flex-direction: column;
     gap: 1px;
+    min-width: 0;
+  }
+
+  .device-table-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     min-width: 0;
   }
 
@@ -2472,6 +2676,11 @@
     .smart-summary-row,
     .topology-grid {
       grid-template-columns: minmax(0, 1fr);
+    }
+
+    /* Stacked cards still scroll their own lists instead of the page. */
+    .topology-grid {
+      grid-auto-rows: minmax(0, 1fr);
     }
 
     :global(.inventory-table table) {

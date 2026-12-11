@@ -174,7 +174,7 @@
         {:else if aiStore.activeModalType === 'nginx'}
           <div class="context-card">
             <div class="context-meta">
-              <span class="badge badge-accent"><Server size={11} /> NGINX Assistant</span>
+              <span class="badge badge-info"><Server size={11} /> NGINX Assistant</span>
             </div>
             <div class="prompt-text">"{aiStore.activeNginxPrompt}"</div>
           </div>

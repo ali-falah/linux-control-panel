@@ -140,7 +140,7 @@
 
 <div class={embedded ? 'copr-tab-content' : 'module-page'} style={embedded ? '' : 'overflow-y: auto; padding-bottom: 24px;'}>
   {#if !embedded}
-    <PageHeader title="Copr Browser" subtitle="Search and manage Fedora Copr repositories" icon={LayoutGrid} />
+    <PageHeader title="Copr Browser" subtitle="Search and manage Fedora Copr repositories" />
   {/if}
 
   <!-- Sub-Tabs Navigation -->
@@ -288,7 +288,7 @@
               <div class="copr-meta">
                 <h3 class="copr-name">{project.full_name}</h3>
                 {#if project.packages_count > 0}
-                  <span class="badge badge-accent">
+                  <span class="badge badge-info">
                     <Package size={10} /> {project.packages_count} pkg{project.packages_count !== 1 ? 's' : ''}
                   </span>
                 {/if}

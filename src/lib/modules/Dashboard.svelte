@@ -299,10 +299,9 @@
       if (failures.length === 0) {
         uiStore.addToast(`${verb} ${succeeded}/${targets.length} services${skippedNote}`, 'success');
       } else {
-        const detail = failures.slice(0, 3).join('; ');
-        const more = failures.length > 3 ? ` (+${failures.length - 3} more)` : '';
+        const detail = failures.join('; ');
         uiStore.addToast(
-          `${verb} ${succeeded}/${targets.length}; failed: ${detail}${more}${skippedNote}`,
+          `${verb} ${succeeded}/${targets.length}; failed: ${detail}${skippedNote}`,
           'warning'
         );
       }
@@ -313,19 +312,24 @@
     }
   }
 
-  function confirmStopAllServices() {
-    const running = displayServices.filter(
-      svc => svc.status === 'active' && !isCriticalService(svc.name)
+  function confirmAllServicesAction(action: 'start' | 'stop') {
+    const targets = displayServices.filter(svc =>
+      action === 'start'
+        ? svc.status !== 'active'
+        : svc.status === 'active' && !isCriticalService(svc.name)
     );
-    if (running.length === 0) {
-      uiStore.addToast('No running services to stop', 'info');
+    if (targets.length === 0) {
+      uiStore.addToast(action === 'stop' ? 'No running services to stop' : 'No services to start', 'info');
       return;
     }
+    const message = action === 'stop'
+      ? `Stop ${targets.length} running pinned service${targets.length === 1 ? '' : 's'}? Critical core services are skipped.`
+      : `Start ${targets.length} pinned service${targets.length === 1 ? '' : 's'}?`;
     uiStore.confirm(
-      'Stop All Services',
-      `Stop ${running.length} running pinned service${running.length === 1 ? '' : 's'}? Critical core services are skipped.`,
-      () => doAllServicesAction('stop'),
-      true
+      action === 'stop' ? 'Stop All Services' : 'Start All Services',
+      message,
+      () => doAllServicesAction(action),
+      action === 'stop'
     );
   }
 
@@ -415,6 +419,9 @@
     level: string;
     message: string;
   };
+
+  /** A Recent Events row: the newest occurrence plus how many repeats it stands for. */
+  type GroupedLogEntry = DashboardLogEntry & { count: number };
 
   /**
    * Where a menu should open. A context-menu event carries the pointer
@@ -1698,10 +1705,25 @@
   });
 
   // 4. Display Events: warnings and errors ONLY, max 5 rows. No Info entries.
-  let displayEvents = $derived.by(() => {
-    return recentLogStream
-      .filter(l => l.level === 'Err' || l.level === 'Warn')
-      .slice(0, 5);
+  // Consecutive repeats of the same service + level + message collapse into the
+  // newest occurrence (the stream is newest first), which carries the count.
+  let displayEvents = $derived.by<GroupedLogEntry[]>(() => {
+    const rows: GroupedLogEntry[] = [];
+    for (const entry of recentLogStream) {
+      if (entry.level !== 'Err' && entry.level !== 'Warn') continue;
+      const previous = rows[rows.length - 1];
+      if (
+        previous &&
+        previous.service === entry.service &&
+        previous.level === entry.level &&
+        previous.message === entry.message
+      ) {
+        previous.count += 1;
+        continue;
+      }
+      rows.push({ ...entry, count: 1 });
+    }
+    return rows.slice(0, 5);
   });
 
   // 5. Display Top Processes: top 3 by CPU
@@ -1953,7 +1975,7 @@
               <Button
                 variant="ghost"
                 size="sm"
-                onclick={() => doAllServicesAction('start')}
+                onclick={() => confirmAllServicesAction('start')}
                 disabled={!!serviceActionRunning}
                 title="Start all pinned services"
               >
@@ -1963,7 +1985,7 @@
               <Button
                 variant="ghost"
                 size="sm"
-                onclick={confirmStopAllServices}
+                onclick={() => confirmAllServicesAction('stop')}
                 disabled={!!serviceActionRunning}
                 title="Stop all running pinned services"
               >
@@ -2097,7 +2119,13 @@
                       {log.level}
                     </Badge>
                     <span class="event-time mono">{log.time}</span>
+                    <span class="event-service mono" title={log.service}>{log.service}</span>
                     <span class="event-msg mono" title={log.message}>{log.message}</span>
+                    {#if log.count > 1}
+                      <Badge variant="muted" class="event-count" title={`${log.count} identical entries in a row`}>
+                        ×{log.count}
+                      </Badge>
+                    {/if}
                   </div>
                   <div class="data-row-right">
                     <button
@@ -3312,6 +3340,20 @@
   .event-time {
     font-size: 11.5px;
     color: var(--color-text-muted);
+    flex-shrink: 0;
+  }
+
+  .event-service {
+    font-size: 11.5px;
+    color: var(--color-text-muted);
+    flex-shrink: 0;
+    max-width: 140px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .event-count {
     flex-shrink: 0;
   }
 

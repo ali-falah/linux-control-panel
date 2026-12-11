@@ -317,19 +317,6 @@ pub async fn admin_policy_repair() -> Result<String, String> {
     }
 }
 
-/// Turn admin mode ON by taking the one authorisation the panel caches.
-///
-/// The prompt is raised by the helper's dedicated `admin_keep` action: it does
-/// nothing but exit 0, and the panel's polkit rule grants `AUTH_ADMIN_KEEP` for
-/// the helper, which is what PolicyKit turns into a temporary authorization.
-/// `date` cannot be used for this: its pkexec action falls back to
-/// `auth_admin` (no keep), so a successful prompt would leave `--list-temp`
-/// empty and ON could never be verified.
-///
-/// A missing or stale rule is repaired here rather than handed back to the
-/// user: a readable mismatch is installed before the first prompt, and a host
-/// that hides the rule from this user (`0750 root:polkitd`) is repaired and
-/// retried once if the first keep does not stick.
 /// Install the rules.d rule through the helper's one bootstrap action.
 ///
 /// The helper validates the bytes itself; this is the only action that runs
@@ -367,6 +354,19 @@ async fn take_admin_keep(helper: &str) -> Result<AdminModeState, String> {
     Ok(read_admin_mode_state())
 }
 
+/// Turn admin mode ON by taking the one authorisation the panel caches.
+///
+/// The prompt is raised by the helper's dedicated `admin_keep` action: it does
+/// nothing but exit 0, and the panel's polkit rule grants `AUTH_ADMIN_KEEP` for
+/// the helper, which is what PolicyKit turns into a temporary authorization.
+/// `date` cannot be used for this: its pkexec action falls back to
+/// `auth_admin` (no keep), so a successful prompt would leave `--list-temp`
+/// empty and ON could never be verified.
+///
+/// A missing or stale rule is repaired here rather than handed back to the
+/// user: a readable mismatch is installed before the first prompt, and a host
+/// that hides the rule from this user (`0750 root:polkitd`) is repaired and
+/// retried once if the first keep does not stick.
 #[tauri::command]
 pub async fn admin_mode_on() -> AdminModeState {
     if let Err(error) = crate::utils::root_policy::verify_installed_polkit_policy() {
