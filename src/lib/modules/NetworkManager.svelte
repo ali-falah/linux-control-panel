@@ -764,7 +764,20 @@
     }
   }
 
-  async function setInterfaceState(iface: string, up: boolean) {
+  function setInterfaceState(iface: string, up: boolean) {
+    if (up) {
+      void applyInterfaceState(iface, true);
+      return;
+    }
+    uiStore.confirm(
+      'Disable Network Interface',
+      `Disable "${iface}"? Any SSH/VNC session and every service using this interface will lose its connection immediately.`,
+      () => void applyInterfaceState(iface, false),
+      true
+    );
+  }
+
+  async function applyInterfaceState(iface: string, up: boolean) {
     statusStore.setBusy(up ? 'Enabling interface…' : 'Disabling interface…');
     try {
       await invoke('network_set_interface_state', { iface, up });

@@ -365,7 +365,7 @@
       await loadRules(activeZone);
     } catch (e) {
       statusStore.setLastCommand(`${isUfw ? 'ufw' : 'firewall-cmd --zone=' + activeZone} --add-${type}=${val}`, 1, false);
-      uiStore.addToast(`Failed to add ${type}: ${e}`, 'error');
+      uiStore.handleError(e, `Failed to add ${type}`);
     } finally {
       statusStore.clearBusy();
     }

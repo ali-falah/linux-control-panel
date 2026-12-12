@@ -60,7 +60,7 @@
     
     <div
       class="modal"
-      style="width: 400px; max-width: calc(100vw - 32px); position: relative; z-index: 100001"
+      style="width: 400px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); display: flex; flex-direction: column; position: relative; z-index: 100001"
       transition:fly={{ y: 20, duration: 250 }}
       role="dialog"
       aria-modal="true"
@@ -124,6 +124,7 @@
     align-items: center;
     gap: 12px;
     margin-bottom: 16px;
+    flex-shrink: 0;
   }
 
   .dialog-icon {
@@ -158,11 +159,16 @@
     line-height: 1.5;
     margin: 0 0 24px 0;
     white-space: pre-wrap;
+    /* Long backend previews scroll here; header and actions stay put. */
+    max-height: 60vh;
+    overflow-y: auto;
+    min-height: 0;
   }
 
   .dialog-actions {
     display: flex;
     justify-content: flex-end;
     gap: 10px;
+    flex-shrink: 0;
   }
 </style>

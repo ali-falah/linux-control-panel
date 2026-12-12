@@ -685,11 +685,20 @@ pub async fn pm2_get_system_status() -> Result<Pm2SystemStatus, String> {
 
 #[tauri::command]
 pub async fn pm2_list_processes() -> Result<Vec<Pm2Process>, String> {
-    let out = create_pm2_cmd().args(["jlist"]).output().await;
+    let mut cmd = create_pm2_cmd();
+    cmd.args(["jlist"]);
+    cmd.kill_on_drop(true);
+    let out = ::tokio::time::timeout(Duration::from_secs(20), cmd.output()).await;
 
     let output = match out {
-        Ok(o) => o,
-        Err(e) => return Err(format!("Failed to execute pm2 jlist: {}", e)),
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return Err(format!("Failed to execute pm2 jlist: {}", e)),
+        Err(_) => {
+            return Err(
+                "pm2 jlist did not finish within 20 seconds; the PM2 daemon may be unresponsive."
+                    .to_string(),
+            )
+        }
     };
 
     if !output.status.success() {

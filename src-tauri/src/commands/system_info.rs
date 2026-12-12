@@ -421,10 +421,12 @@ pub struct DiskMount {
 
 #[tauri::command]
 pub async fn get_disk_usage() -> Result<Vec<DiskMount>, String> {
-    let output_bytes = Command::new("df")
-        .args(["--block-size=1", "--output=source,fstype,size,used,avail,pcent,target"])
-        .output()
+    let mut cmd = Command::new("df");
+    cmd.args(["--block-size=1", "--output=source,fstype,size,used,avail,pcent,target"]);
+    cmd.kill_on_drop(true);
+    let output_bytes = ::tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output())
         .await
+        .map_err(|_| "df did not finish within 20 seconds; a mount may be unresponsive.".to_string())?
         .map_err(|e| e.to_string())?;
 
     let stdout = String::from_utf8_lossy(&output_bytes.stdout).to_string();

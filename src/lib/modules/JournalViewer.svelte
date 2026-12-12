@@ -93,6 +93,10 @@
   // Live Streaming state
   let isLiveFollowing = $state(false);
   let unlistenLive: (() => void) | null = null;
+  /** Newest log entries kept in the live view. */
+  const LIVE_LOG_LIMIT = 2500;
+  /** Entries that arrived while the window was hidden, newest first. */
+  let liveBuffer: any[] = [];
 
   // Client-side live search (instant, no fetch)
   let searchQuery = $state('');
@@ -604,6 +608,14 @@
     }
     await invoke('stop_journal_live_stream').catch(() => {});
     liveStreamKey = '';
+    liveBuffer = [];
+  }
+
+  /** Merge the entries that arrived while the window was hidden. */
+  function flushLiveBuffer() {
+    if (liveBuffer.length === 0) return;
+    logs = [...liveBuffer, ...logs].slice(0, LIVE_LOG_LIMIT);
+    liveBuffer = [];
   }
 
   async function startLiveStream() {
@@ -618,9 +630,14 @@
     try {
       unlistenLive = await listen<any>('journal-live-log', (event) => {
         const parsed = event.payload;
-        if (parsed) {
-          logs = [parsed, ...logs.slice(0, 2500)];
+        if (!parsed) return;
+        // While the window is hidden, buffer instead of rebuilding the table.
+        if (uiStore.isThrottled) {
+          liveBuffer.unshift(parsed);
+          if (liveBuffer.length > LIVE_LOG_LIMIT) liveBuffer.length = LIVE_LOG_LIMIT;
+          return;
         }
+        logs = [parsed, ...logs.slice(0, LIVE_LOG_LIMIT)];
       });
     } catch (e) {
       await invoke('stop_journal_live_stream').catch(() => {});
@@ -1212,6 +1229,8 @@
     else if (activeTab === 'threats') fetchThreats();
   }
 </script>
+
+<svelte:window onfocus={flushLiveBuffer} />
 
 <div class="module-page">
   {#snippet mark(text: string)}

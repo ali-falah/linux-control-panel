@@ -77,6 +77,18 @@
   let sshKeysContent = $state('');
   let sshLoading = $state(false);
 
+  // Change password modal — the password never leaves this component state.
+  let showPasswordModal = $state(false);
+  let passwordUser = $state<UserInfo | null>(null);
+  let newPassword = $state('');
+  let confirmPassword = $state('');
+  let passwordSubmitting = $state(false);
+  let passwordError = $state('');
+
+  const passwordMismatch = $derived(
+    confirmPassword.length > 0 && newPassword !== confirmPassword
+  );
+
   async function loadData() {
     loading = true;
     statusStore.setBusy('Loading users, groups, and sessions…');
@@ -100,6 +112,12 @@
   }
 
   // --- USER ACTIONS ---
+
+  /** True for the account this panel is running as (marked current session). */
+  function isCurrentAccount(user: UserInfo) {
+    return sessions.some((session) => session.is_current && session.user === user.username);
+  }
+
   async function addUser() {
     if (!newUsername.trim()) return;
     statusStore.setBusy(`Adding user ${newUsername}…`);
@@ -112,7 +130,7 @@
       newFullname = '';
       await loadData();
     } catch (e) {
-      uiStore.addToast(`Failed to add user: ${e}`, 'error');
+      uiStore.handleError(e, 'Failed to add user');
       statusStore.setLastCommand(`useradd -m -s /bin/bash ${newUsername}`, 1, false);
     } finally {
       statusStore.clearBusy();
@@ -124,9 +142,13 @@
       uiStore.addToast('Cannot delete system users from the UI.', 'error');
       return;
     }
+    if (isCurrentAccount(user)) {
+      uiStore.addToast('You cannot delete the account you are signed in as.', 'error');
+      return;
+    }
     uiStore.confirm(
       'Delete User',
-      `Are you sure you want to completely delete the user '${user.username}'?\n\nWARNING: This action is irreversible!`,
+      `Remove the user account '${user.username}'?\n\nThe account is deleted; its home directory is kept. This action cannot be undone.`,
       () => doDeleteUser(user.username, false),
       true
     );
@@ -140,7 +162,7 @@
       uiStore.addToast(`User ${username} deleted`, 'success');
       await loadData();
     } catch (e) {
-      uiStore.addToast(`Failed to delete user: ${e}`, 'error');
+      uiStore.handleError(e, 'Failed to delete user');
       statusStore.setLastCommand(`userdel ${removeHome ? '-r ' : ''}${username}`, 1, false);
     } finally {
       statusStore.clearBusy();
@@ -148,20 +170,60 @@
   }
 
   function promptChangePassword(user: UserInfo) {
-    const pwd = prompt(`Enter new password for ${user.username}:`);
-    if (!pwd) return;
-    uiStore.confirm('Change Password', `Change password for ${user.username}? A polkit prompt will appear.`, () => doChangePassword(user.username, pwd), true);
+    passwordUser = user;
+    newPassword = '';
+    confirmPassword = '';
+    passwordError = '';
+    showPasswordModal = true;
   }
 
-  async function doChangePassword(username: string, password: string) {
+  function closePasswordModal() {
+    showPasswordModal = false;
+    passwordUser = null;
+    newPassword = '';
+    confirmPassword = '';
+    passwordError = '';
+  }
+
+  function handlePasswordKeydown(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitChangePassword();
+    }
+  }
+
+  async function submitChangePassword() {
+    if (!passwordUser || passwordSubmitting) return;
+    if (newPassword.length === 0) {
+      passwordError = 'Enter a new password.';
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      passwordError = 'The passwords do not match.';
+      return;
+    }
+    const username = passwordUser.username;
+    passwordSubmitting = true;
+    passwordError = '';
+    try {
+      // Keep the typed values when the change fails so it can be retried.
+      if (await doChangePassword(username, newPassword)) closePasswordModal();
+    } finally {
+      passwordSubmitting = false;
+    }
+  }
+
+  async function doChangePassword(username: string, password: string): Promise<boolean> {
     statusStore.setBusy(`Changing password for ${username}…`);
     try {
       await invoke('change_password', { username, password });
       statusStore.setLastCommand(`passwd ${username}`, 0, true);
       uiStore.addToast('Password updated successfully', 'success');
+      return true;
     } catch (e) {
-      uiStore.addToast(`Failed to change password: ${e}`, 'error');
+      uiStore.handleError(e, 'Failed to change password');
       statusStore.setLastCommand(`passwd ${username}`, 1, false);
+      return false;
     } finally {
       statusStore.clearBusy();
     }
@@ -185,7 +247,7 @@
       uiStore.addToast(`Sudo privileges ${grant ? 'granted' : 'revoked'}`, 'success');
       await loadData();
     } catch (e) {
-      uiStore.addToast(`Failed to modify sudo access: ${e}`, 'error');
+      uiStore.handleError(e, 'Failed to modify sudo access');
       statusStore.setLastCommand(grant ? `usermod -aG wheel ${username}` : `gpasswd -d ${username} wheel`, 1, false);
     } finally {
       statusStore.clearBusy();
@@ -194,6 +256,10 @@
 
   function confirmToggleLock(user: UserInfo) {
     const lock = !user.is_locked;
+    if (lock && isCurrentAccount(user)) {
+      uiStore.addToast('You cannot lock the account you are signed in as.', 'error');
+      return;
+    }
     uiStore.confirm(
       lock ? 'Lock User Account' : 'Unlock User Account',
       `Are you sure you want to ${lock ? 'lock' : 'unlock'} the account for '${user.username}'? ${lock ? 'The user will not be able to log in.' : 'The user will regain login access.'}`,
@@ -595,7 +661,11 @@
   </div>
 </div>
 
-<svelte:window onkeydown={(e) => { if (showGroupModal && e.key === 'Escape') showGroupModal = false; }} />
+<svelte:window onkeydown={(e) => {
+  if (e.key !== 'Escape') return;
+  if (showPasswordModal) closePasswordModal();
+  else if (showGroupModal) showGroupModal = false;
+}} />
 
 {#if showGroupModal && selectedUser}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -625,6 +695,59 @@
 
       <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px">
         <Button variant="primary" onclick={() => { showGroupModal = false; groupSearch = ''; }}>Done</Button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if showPasswordModal && passwordUser}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div use:portal class="modal-backdrop" onclick={closePasswordModal}>
+    <div class="modal" onclick={(e) => e.stopPropagation()} style="width: 420px; max-width: calc(100vw - 32px)">
+      <h2 style="margin-top:0; color:var(--color-text-primary)">Change Password</h2>
+      <p style="font-size:13px; color:var(--color-text-secondary); margin:0 0 16px 0">
+        Set a new password for <strong>{passwordUser.username}</strong>. A PolicyKit prompt will appear when you confirm.
+      </p>
+
+      <div style="display:flex; flex-direction:column; gap:12px">
+        <Input
+          label="New password"
+          type="password"
+          bind:value={newPassword}
+          autocomplete="new-password"
+          autocapitalize="off"
+          spellcheck="false"
+          disabled={passwordSubmitting}
+          onkeydown={handlePasswordKeydown}
+        />
+        <Input
+          label="Confirm new password"
+          type="password"
+          bind:value={confirmPassword}
+          autocomplete="new-password"
+          autocapitalize="off"
+          spellcheck="false"
+          disabled={passwordSubmitting}
+          onkeydown={handlePasswordKeydown}
+        />
+      </div>
+
+      {#if passwordError}
+        <p style="font-size:12px; color:var(--color-error); margin:8px 0 0 0">{passwordError}</p>
+      {:else if passwordMismatch}
+        <p style="font-size:12px; color:var(--color-error); margin:8px 0 0 0">The passwords do not match.</p>
+      {/if}
+
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:20px">
+        <Button variant="outline" onclick={closePasswordModal} disabled={passwordSubmitting}>Cancel</Button>
+        <Button
+          variant="primary"
+          onclick={submitChangePassword}
+          disabled={passwordSubmitting || newPassword.length === 0 || confirmPassword.length === 0 || passwordMismatch}
+        >
+          {passwordSubmitting ? 'Changing…' : 'Change Password'}
+        </Button>
       </div>
     </div>
   </div>

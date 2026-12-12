@@ -3,6 +3,7 @@
   import FilterChips from '../components/ui/FilterChips.svelte';
   import Select from '../components/ui/Select.svelte';
   import TabGroup from '../components/ui/TabGroup.svelte';
+  import { untrack } from 'svelte';
   import { tableFeatures } from '../actions/tableFeatures';
   import Button from '../components/ui/Button.svelte';
   import Input from '../components/ui/Input.svelte';
@@ -309,6 +310,7 @@
   // Config Editor
   let configs = $state<NginxConfigFile[]>([]);
   let selectedConfig = $state<NginxConfigFile | null>(null);
+  let configLoadToken = 0;
   let editorContent = $state('');
   let savedContent = $state('');
   let editorLoading = $state(false);
@@ -1176,11 +1178,13 @@
   }
 
   async function selectConfig(cfg: NginxConfigFile) {
+    // Re-clicking the open file must not reload it over unsaved edits.
+    if (selectedConfig?.path === cfg.path) return;
     // Never throw away unsaved work by switching files.
-    if (selectedConfig && selectedConfig.path !== cfg.path && hasChanges()) {
+    if (hasChanges()) {
       uiStore.confirm(
         'Discard unsaved changes?',
-        `"${selectedConfig.name}" has unsaved changes. Opening "${cfg.name}" will discard them.`,
+        `"${selectedConfig?.name ?? 'The open file'}" has unsaved changes. Opening "${cfg.name}" will discard them.`,
         () => void openConfig(cfg),
         true
       );
@@ -1190,19 +1194,27 @@
   }
 
   async function openConfig(cfg: NginxConfigFile) {
+    const token = ++configLoadToken;
     editorLoading = true;
-    selectedConfig = cfg;
     showDiff = false;
     try {
       const content = await invoke<string>('nginx_read_config', { path: cfg.path });
+      // A slower read from a previously-clicked file must not overwrite the
+      // file the user selected last.
+      if (token !== configLoadToken) return;
+      // Only switch the editor once the content is in hand. Switching first
+      // would pair the old file's text with the new file's path, and Save
+      // would write it to the wrong config.
+      selectedConfig = cfg;
       editorContent = content;
       savedContent = content;
       statusStore.setLastCommand(`cat ${cfg.path}`, 0, true);
     } catch (e) {
+      if (token !== configLoadToken) return;
       uiStore.addToast(`Failed to read config: ${e}`, 'error');
       statusStore.setLastCommand(`cat ${cfg.path}`, 1, false);
     } finally {
-      editorLoading = false;
+      if (token === configLoadToken) editorLoading = false;
     }
   }
 
@@ -1213,33 +1225,43 @@
 
   async function executeSaveConfig() {
     if (!selectedConfig) return;
+    // Write exactly the path/text pair the user reviewed, even if the drawer
+    // state changes while the privileged write is in flight.
+    const target = selectedConfig;
+    const content = editorContent;
+    const token = configLoadToken;
     configSaving = true;
     const toastId = uiStore.addToast('Validating syntax with nginx -t…', 'info', 0);
     try {
       const result = await invoke<NginxTestResult>('nginx_write_config', {
-        path: selectedConfig.path,
-        content: editorContent,
+        path: target.path,
+        content,
       });
       uiStore.removeToast(toastId);
-      statusStore.setLastCommand(`echo "..." > ${selectedConfig.path} && nginx -t`, result.passed ? 0 : 1, result.passed);
+      statusStore.setLastCommand(`echo "..." > ${target.path} && nginx -t`, result.passed ? 0 : 1, result.passed);
 
       if (result.passed) {
         uiStore.addToast('Config saved and verified with nginx -t ✓', 'success');
-        savedContent = editorContent;
-        showDiff = false;
+        // Only update the editor that still shows the file that was written.
+        if (token === configLoadToken && selectedConfig?.path === target.path) {
+          savedContent = content;
+          showDiff = false;
+        }
       } else {
         uiStore.addToast('⚠️ nginx -t failed — changes reverted from backup', 'error');
         showOutputModal = true;
         outputModalTitle = 'Syntax Error — File Protected & Reverted';
         outputModalContent = `Nginx rejected this configuration syntax:\n\n${result.output}\n\n[Protection Safeguard]: The file was restored from backup so your web server did not crash.`;
         // Reload the reverted content
-        const content = await invoke<string>('nginx_read_config', { path: selectedConfig.path });
-        editorContent = content;
-        savedContent = content;
+        if (token === configLoadToken && selectedConfig?.path === target.path) {
+          const restored = await invoke<string>('nginx_read_config', { path: target.path });
+          editorContent = restored;
+          savedContent = restored;
+        }
       }
     } catch (e) {
       uiStore.removeToast(toastId);
-      uiStore.addToast(`Save failed: ${e}`, 'error');
+      uiStore.handleError(e, 'Save failed');
     } finally {
       configSaving = false;
     }
@@ -1685,11 +1707,23 @@
     logAutoRefresh = !logAutoRefresh;
     if (logAutoRefresh) {
       // silent reload: no spinner, so the stream does not blink every 5s
-      logInterval = setInterval(() => loadLog(true), 5000);
+      logInterval = setInterval(() => {
+        // Skip the read while the window is hidden or unfocused; the catch-up
+        // effect below refreshes as soon as it is looked at again.
+        if (!uiStore.isThrottled) loadLog(true);
+      }, 5000);
     } else {
       if (logInterval) { clearInterval(logInterval); logInterval = null; }
     }
   }
+
+  // Catch up immediately on focus instead of waiting for the next tick.
+  $effect(() => {
+    if (uiStore.isThrottled) return;
+    untrack(() => {
+      if (logAutoRefresh && selectedLog) loadLog(true);
+    });
+  });
 
   $effect(() => {
     if (activeNav !== 'logs' && logInterval) {
@@ -1966,6 +2000,12 @@
   function hasChanges() {
     return editorContent !== savedContent;
   }
+
+  // Leaving the module unmounts the editor and would discard the draft.
+  $effect(() => {
+    if (!hasChanges()) return;
+    return uiStore.registerLeaveGuard(hasChanges);
+  });
 </script>
 
 <!-- ─── Page ──────────────────────────────────────────────────────────── -->

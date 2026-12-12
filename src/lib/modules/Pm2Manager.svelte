@@ -2015,6 +2015,7 @@
 
     // 3s Live Telemetry Refresh
     refreshTimer = setInterval(() => {
+      if (uiStore.isThrottled) return;
       if (systemStatus?.installed && activeTab === 'fleet' && !processPollPaused) {
         // Only live telemetry; ecosystem scans and systemctl do not belong on
         // a three-second loop.
@@ -2024,6 +2025,7 @@
 
     // 2s Logs Auto-Stream Refresh
     logStreamTimer = setInterval(() => {
+      if (uiStore.isThrottled) return;
       if (
         systemStatus?.installed &&
         activeTab === 'fleet' &&
@@ -4813,6 +4815,21 @@
   onclick={closeProcessContextMenu}
   oncontextmenu={() => {
     if (procContextMenu.show) closeProcessContextMenu();
+  }}
+  onfocus={() => {
+    // Catch up immediately when the window becomes visible again.
+    if (systemStatus?.installed && activeTab === 'fleet' && !processPollPaused) {
+      loadProcesses(true);
+    }
+    if (
+      systemStatus?.installed &&
+      activeTab === 'fleet' &&
+      showLogsDrawer &&
+      selectedInspectorTab === 'logs' &&
+      logAutoRefresh
+    ) {
+      loadLogs();
+    }
   }}
   onkeydown={(event) => {
     if (event.key === 'Escape') closeProcessContextMenu();

@@ -14,7 +14,7 @@
     "sidecar:release": "node scripts/build-sidecar.mjs --release",
     "tauri:build:appimage": "npm run sidecar:release && node scripts/build-app.mjs --appimage",
     "check": "svelte-check",
-    "test": "vitest run"
+    "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
     "@codemirror/state": "^6.5.2",

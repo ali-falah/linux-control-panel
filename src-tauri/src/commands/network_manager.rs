@@ -83,10 +83,12 @@ pub async fn network_list_connections() -> Result<String, String> {
     // Keep nmcli's default escaping ('-c no' would turn a profile named
     // "Corp: US-East" into two fields and shift every following column).
     // The frontend splits on unescaped ':' and unescapes the values.
-    let output = crate::utils::privilege::tokio::Command::new("nmcli")
-        .args(["-t", "-f", "UUID,NAME,TYPE,DEVICE,STATE", "connection", "show"])
-        .output()
+    let mut cmd = crate::utils::privilege::tokio::Command::new("nmcli");
+    cmd.args(["-t", "-f", "UUID,NAME,TYPE,DEVICE,STATE", "connection", "show"]);
+    cmd.kill_on_drop(true);
+    let output = ::tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output())
         .await
+        .map_err(|_| "nmcli connection show did not finish within 20 seconds.".to_string())?
         .map_err(|e| format!("Could not run nmcli: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).to_string());
@@ -371,10 +373,12 @@ fn split_nmcli_fields(line: &str) -> Vec<String> {
 
 #[tauri::command]
 pub async fn network_get_vpn_profiles() -> Result<Vec<VpnProfile>, String> {
-    let output = crate::utils::privilege::tokio::Command::new("nmcli")
-        .args(["-t", "-f", "UUID,NAME,TYPE,DEVICE,STATE", "connection", "show"])
-        .output()
+    let mut cmd = crate::utils::privilege::tokio::Command::new("nmcli");
+    cmd.args(["-t", "-f", "UUID,NAME,TYPE,DEVICE,STATE", "connection", "show"]);
+    cmd.kill_on_drop(true);
+    let output = ::tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output())
         .await
+        .map_err(|_| "nmcli connection show did not finish within 20 seconds.".to_string())?
         .map_err(|e| format!("Could not run nmcli: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).to_string());

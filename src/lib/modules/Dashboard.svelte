@@ -1179,9 +1179,11 @@
 
   /**
    * Fast tier — cheap, high-frequency telemetry that drives the metric tiles.
-   * Runs every 4 s: two cheap reads only.
+   * Runs every 2 s: two cheap reads only.
    */
   async function fetchFastData() {
+    if (fastFetching) return;
+    fastFetching = true;
     try {
       const [stats, traffic] = await Promise.all([
         invoke('get_system_stats'),
@@ -1232,69 +1234,77 @@
       systemStatsLoaded = true;
       trafficAvailable = false;
       console.error("Dashboard fetch error:", e);
+    } finally {
+      fastFetching = false;
     }
   }
 
   /**
    * Slow tier — expensive data (journal, services, processes, disks).
-   * Runs every 30 s so we are not re-running journalctl every 4 seconds.
+   * Runs every 10 s so we are not re-running journalctl every 2 seconds.
    */
   async function fetchSlowData() {
-    await Promise.all([
-      fetchRecentLogs(),
-      fetchServicesWatchdog(),
-      fetchTopProcesses(),
-    ]);
+    if (slowFetching) return;
+    slowFetching = true;
     try {
-      // Each read is isolated: one failing command (e.g. df) must not discard
-      // the rest of the slow tier.
-      const [os, disks, ifaces, lastUpdate, failedSvc, temp] = await Promise.all([
-        invoke('get_os_info').catch(() => null),
-        invoke('get_disk_usage').catch(() => null),
-        invoke<any[]>('get_network_interfaces').catch(() => null),
-        invoke<string>('get_last_system_update').catch(() => ''),
-        invoke<number>('get_failed_services_count').then(count => {
-          failedServicesCountLoaded = true;
-          return count;
-        }).catch(() => {
-          failedServicesCountLoaded = false;
-          return 0;
-        }),
-        invoke<number | null>('get_cpu_temperature').catch(() => null)
+      await Promise.all([
+        fetchRecentLogs(),
+        fetchServicesWatchdog(),
+        fetchTopProcesses(),
       ]);
+      try {
+        // Each read is isolated: one failing command (e.g. df) must not discard
+        // the rest of the slow tier.
+        const [os, disks, ifaces, lastUpdate, failedSvc, temp] = await Promise.all([
+          invoke('get_os_info').catch(() => null),
+          invoke('get_disk_usage').catch(() => null),
+          invoke<any[]>('get_network_interfaces').catch(() => null),
+          invoke<string>('get_last_system_update').catch(() => ''),
+          invoke<number>('get_failed_services_count').then(count => {
+            failedServicesCountLoaded = true;
+            return count;
+          }).catch(() => {
+            failedServicesCountLoaded = false;
+            return 0;
+          }),
+          invoke<number | null>('get_cpu_temperature').catch(() => null)
+        ]);
 
-      if (os) osInfo = os;
-      if (ifaces) networkInterfaces = ifaces;
-      if (lastUpdate) lastSystemUpdate = lastUpdate;
-      failedServicesCount = failedSvc;
+        if (os) osInfo = os;
+        if (ifaces) networkInterfaces = ifaces;
+        if (lastUpdate) lastSystemUpdate = lastUpdate;
+        failedServicesCount = failedSvc;
 
-      if (disks) {
-        diskUsage = disks as any[];
-        diskUsageError = false;
-      } else {
-        diskUsageError = true;
+        if (disks) {
+          diskUsage = disks as any[];
+          diskUsageError = false;
+        } else {
+          diskUsageError = true;
+        }
+        diskUsageLoaded = true;
+
+        // Names of the failed units — lets the attention card link straight to
+        // the journal entries of the unit that broke.
+        invoke<string[]>('get_failed_services')
+          .then(units => { failedServiceUnits = units || []; })
+          .catch(() => { failedServiceUnits = []; });
+
+        if (temp !== null && temp !== undefined && !isNaN(temp)) {
+          cpuTemp = `${Math.round(temp)}°C`;
+          cpuTempAvailable = true;
+        } else {
+          cpuTemp = '';
+          cpuTempAvailable = false;
+        }
+
+        lastSlowCheck = new Date();
+
+        await Promise.all([fetchNetworkDetails(), fetchSystemEvents()]);
+      } catch (e) {
+        console.error("Dashboard slow fetch error:", e);
       }
-      diskUsageLoaded = true;
-
-      // Names of the failed units — lets the attention card link straight to
-      // the journal entries of the unit that broke.
-      invoke<string[]>('get_failed_services')
-        .then(units => { failedServiceUnits = units || []; })
-        .catch(() => { failedServiceUnits = []; });
-
-      if (temp !== null && temp !== undefined && !isNaN(temp)) {
-        cpuTemp = `${Math.round(temp)}°C`;
-        cpuTempAvailable = true;
-      } else {
-        cpuTemp = '';
-        cpuTempAvailable = false;
-      }
-
-      lastSlowCheck = new Date();
-
-      await Promise.all([fetchNetworkDetails(), fetchSystemEvents()]);
-    } catch (e) {
-      console.error("Dashboard slow fetch error:", e);
+    } finally {
+      slowFetching = false;
     }
   }
 
@@ -1317,13 +1327,16 @@
         RPM: [...new Set(apps.filter(app => app.source === 'RPM' && app.package_id).map(app => app.package_id!))]
       };
       const summaries = await Promise.all((['Flatpak', 'RPM'] as const).map(async source => {
-        const results = await Promise.allSettled(packageIds[source].map(packageId =>
-          invoke<{ size_bytes: number }>('get_app_meta', { packageId, source })
-        ));
+        const items = packageIds[source].map(packageId => ({ package_id: packageId, source }));
+        // One batched metadata call per source instead of one IPC call (and
+        // one rpm/flatpak spawn) per application.
+        const metas = items.length > 0
+          ? await invoke<Array<{ size_bytes: number }>>('get_app_metas', { items }).catch(() => [])
+          : [];
         return [source, {
           count: packageIds[source].length,
-          sizeBytes: results.reduce((total, result) => total + (result.status === 'fulfilled' ? result.value.size_bytes : 0), 0),
-          sizesLoaded: results.filter(result => result.status === 'fulfilled').length
+          sizeBytes: metas.reduce((total, meta) => total + (meta?.size_bytes ?? 0), 0),
+          sizesLoaded: metas.length
         }] as const;
       }));
       appFootprint = Object.fromEntries(summaries) as typeof appFootprint;
@@ -1362,14 +1375,17 @@
   }
 
   // ── Refresh tiers ─────────────────────────────────────────────────────────
-  // Fast tier: cheap telemetry (CPU / RAM / network) — every 4 s
-  // Slow tier: expensive reads (journal, services, processes, disks) — every 30 s
+  // Fast tier: cheap telemetry (CPU / RAM / network) — every 2 s
+  // Slow tier: expensive reads (journal, services, processes, disks) — every 10 s
   let pollInterval: any = null;
   let slowInterval: any = null;
   /** When false the dashboard freezes on the last known values */
   let liveUpdates = $state(true);
   /** True while a manual refresh is in flight */
   let refreshing = $state(false);
+  /** In-flight guards: a faster tick must not stack another IPC round */
+  let fastFetching = false;
+  let slowFetching = false;
 
   function stopPolling() {
     if (pollInterval) {
@@ -1384,8 +1400,8 @@
 
   function startPolling() {
     if (pollInterval || slowInterval || uiStore.isThrottled || !liveUpdates) return;
-    pollInterval = setInterval(fetchFastData, 4000);
-    slowInterval = setInterval(fetchSlowData, 30000);
+    pollInterval = setInterval(fetchFastData, 2000);
+    slowInterval = setInterval(fetchSlowData, 10000);
   }
 
   function toggleLiveUpdates() {

@@ -63,6 +63,23 @@ export interface DnfDryRunResult {
 }
 
 const HANG_THRESHOLD_MS = 60_000;
+/** The live terminal keeps only the newest lines of a running transaction. */
+const UPGRADE_OUTPUT_MAX_LINES = 5_000;
+/** Cap for the summary/error lines buildSummary needs after a tail trim. */
+const SUMMARY_LINE_MAX = 2_000;
+const SUMMARY_LINE_KEEP_HEAD = 500;
+
+/**
+ * Lines `buildSummary` reads: the transaction counts, skipped packages and
+ * error lines. Collected while output streams so the finished summary stays
+ * correct even after the live tail dropped the early lines.
+ */
+const SUMMARY_LINE_RE = /^\s*(?:Upgrading|Installing|Removing):\s*\d+\s+packages?|^\s*skipped:|^error:|^failed to|: command failed|^problem:/i;
+
+function isSummaryLine(line: string): boolean {
+  return SUMMARY_LINE_RE.test(line.trim());
+}
+
 
 /**
  * Make sure the root owned helper is installed.
@@ -97,6 +114,8 @@ class DnfStore {
   upgradeSuccess = $state(false);
   upgradeNoChanges = $state(false);
   upgradeOutput = $state('');
+  /** Number of lines in `upgradeOutput`, kept in step while it streams. */
+  upgradeOutputLineCount = $state(0);
   packagesBeingUpgraded = $state<string[]>([]);
   /** Advisories per NEVRA — marks security updates and explains why. */
   advisories = $state<Record<string, DnfAdvisory[]>>({});
@@ -120,6 +139,10 @@ class DnfStore {
   private lastOutputTime = 0;
   private hangCheckInterval: any = null;
   private pendingCr = false;
+  /** Tail of an output chunk that has no newline yet. */
+  private pendingOutputLine = '';
+  /** Summary/error lines kept for `buildSummary` after the tail cap. */
+  private summaryLines: string[] = [];
   private unlistenOutput: UnlistenFn | null = null;
   private unlistenFinished: UnlistenFn | null = null;
   private listenersInitialized = false;
@@ -136,18 +159,21 @@ class DnfStore {
         // Strip ANSI escape codes
         chunk = chunk.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '');
 
+        this.inspectOutputChunk(chunk);
+
         for (let i = 0; i < chunk.length; i++) {
           const c = chunk[i];
           if (this.pendingCr) {
             this.pendingCr = false;
             if (c === '\n') {
-              this.upgradeOutput += '\n';
+              this.appendOutput('\n');
               continue;
             } else {
               const lastNewline = this.upgradeOutput.lastIndexOf('\n');
               this.upgradeOutput = lastNewline !== -1
                 ? this.upgradeOutput.substring(0, lastNewline + 1)
                 : '';
+              if (lastNewline === -1) this.upgradeOutputLineCount = 0;
             }
           }
           if (c === '\r') {
@@ -157,9 +183,11 @@ class DnfStore {
               this.upgradeOutput = this.upgradeOutput.slice(0, -1);
             }
           } else {
-            this.upgradeOutput += c;
+            this.appendOutput(c);
           }
         }
+
+        this.trimOutputTail();
       });
 
       this.unlistenFinished = await listen<boolean>('dnf-upgrade-finished', (event) => {
@@ -169,7 +197,8 @@ class DnfStore {
         const noChanges = event.payload && /Nothing to do\./i.test(this.upgradeOutput);
         this.upgradeNoChanges = noChanges;
         this.upgradeSuccess = event.payload && !noChanges;
-        this.upgradeSummary = this.buildSummary(this.upgradeOutput, 0, event.payload);
+        this.flushSummaryLine();
+        this.upgradeSummary = this.buildSummary(this.summaryLines.join('\n'), 0, event.payload);
         this.hangWarning = false;
         if (this.hangCheckInterval) {
           clearInterval(this.hangCheckInterval);
@@ -227,7 +256,11 @@ class DnfStore {
     this.upgradeNoChanges = false;
     // Never show the previous transaction's counters while the next one runs.
     this.upgradeSummary = null;
-    this.upgradeOutput = `Starting DNF upgrade for ${packages.length} package(s)…\n`;
+    this.upgradeOutput = '';
+    this.upgradeOutputLineCount = 0;
+    this.pendingOutputLine = '';
+    this.summaryLines = [];
+    this.appendOutput(`Starting DNF upgrade for ${packages.length} package(s)…\n`);
     this.pendingCr = false;
     this.hangWarning = false;
     this.lastOutputTime = Date.now();
@@ -268,7 +301,7 @@ class DnfStore {
       }
 
       uiStore.addToast(msg, 'error');
-      this.upgradeOutput += `\n\n✗ Error: ${msg}\n`;
+      this.appendOutput(`\n\n✗ Error: ${msg}\n`);
       this.isUpgrading = false;
       this.upgradeFinished = true;
       this.upgradeSuccess = false;
@@ -294,6 +327,9 @@ class DnfStore {
 
   resetUpgradeView() {
     this.upgradeOutput = '';
+    this.upgradeOutputLineCount = 0;
+    this.pendingOutputLine = '';
+    this.summaryLines = [];
     this.upgradeFinished = false;
     this.upgradeSuccess = false;
     this.upgradeNoChanges = false;
@@ -313,6 +349,57 @@ class DnfStore {
     this.showFloatingDrawer = false;
   }
 
+  // ── Live output helpers ───────────────────────────────────────────────────
+
+  /** Append to the live output and keep the line count in step (no re-split). */
+  private appendOutput(text: string) {
+    if (text.length === 0) return;
+    if (this.upgradeOutput.length === 0) this.upgradeOutputLineCount = 1;
+    this.upgradeOutput += text;
+    if (text === '\n') {
+      this.upgradeOutputLineCount += 1;
+    } else if (text.includes('\n')) {
+      this.upgradeOutputLineCount += text.split('\n').length - 1;
+    }
+  }
+
+  /** Keep only the newest lines so a long transaction cannot grow memory. */
+  private trimOutputTail() {
+    if (this.upgradeOutputLineCount <= UPGRADE_OUTPUT_MAX_LINES) return;
+    const lines = this.upgradeOutput.split('\n');
+    this.upgradeOutput = lines.slice(-UPGRADE_OUTPUT_MAX_LINES).join('\n');
+    this.upgradeOutputLineCount = UPGRADE_OUTPUT_MAX_LINES;
+  }
+
+  /**
+   * Remember the lines `buildSummary` reads while they stream, so the summary
+   * stays correct after the live tail dropped the early transaction lines.
+   */
+  private inspectOutputChunk(chunk: string) {
+    const combined = this.pendingOutputLine + chunk;
+    // A carriage return rewrites the current terminal line, so it ends the
+    // pending line too — a progress bar must not grow this buffer without end.
+    const lines = combined.split(/\r\n|\r|\n/);
+    this.pendingOutputLine = lines.pop() ?? '';
+    if (this.pendingOutputLine.length > 4096) {
+      this.pendingOutputLine = this.pendingOutputLine.slice(-4096);
+    }
+    for (const line of lines) {
+      if (!isSummaryLine(line)) continue;
+      if (this.summaryLines.length >= SUMMARY_LINE_MAX) {
+        // keep the first lines (transaction counts) and the newest errors
+        this.summaryLines.splice(SUMMARY_LINE_KEEP_HEAD, 1);
+      }
+      this.summaryLines.push(line.trim());
+    }
+  }
+
+  private flushSummaryLine() {
+    const line = this.pendingOutputLine;
+    this.pendingOutputLine = '';
+    if (line && isSummaryLine(line)) this.summaryLines.push(line.trim());
+  }
+
   // ── Transaction summary ───────────────────────────────────────────────────
 
   /**
@@ -323,7 +410,9 @@ class DnfStore {
    * read straight from the output.
    */
   buildSummary(output: string, exitCode: number | null, success: boolean): DnfUpgradeSummary {
-    const lines = output.split('\n');
+    // Only the count/skip/error lines matter; filtering first keeps the result
+    // identical whether the caller passes the full output or a capped tail.
+    const lines = output.split('\n').filter(isSummaryLine);
     const count = (label: string) => {
       for (const line of lines) {
         const match = line.match(new RegExp(`^\\s*${label}:\\s*(\\d+)\\s+packages?`, 'i'));
@@ -446,7 +535,7 @@ class DnfStore {
         'The package transaction needs administrator rights. Enter your password to continue.'
       );
       if (entered === null) {
-        this.upgradeOutput += '\n\n✗ Cancelled — no administrator password was entered.\n';
+        this.appendOutput('\n\n✗ Cancelled — no administrator password was entered.\n');
         return;
       }
       password = entered;

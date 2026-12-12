@@ -324,9 +324,14 @@
 
   let flatpakPermissions = $state<FlatpakPermissions | null>(null);
   let loadingPermissions = $state(false);
+  /** package_id the loaded permission set belongs to — never another app's. */
+  let flatpakPermissionsOwner = $state<string | null>(null);
 
   let dependencies = $state<string[]>([]);
   let loadingDependencies = $state(false);
+
+  /** Increments on every drawer load so a slower read cannot land on a newer app. */
+  let detailsLoadToken = 0;
 
   let appimageShortcutEnabled = $state(false);
   let registeringShortcut = $state(false);
@@ -346,6 +351,7 @@
   ];
 
   async function openDetails(app: DesktopApp) {
+    const token = ++detailsLoadToken;
     selectedAppForDetails = app;
     appDetails = null;
     loadingDetails = true;
@@ -353,6 +359,10 @@
     activeDetailTab = 'details';
     dependencies = [];
     flatpakPermissions = null;
+    flatpakPermissionsOwner = null;
+    // Flags from a previous app's in-flight reads must not linger on this one.
+    loadingDependencies = false;
+    loadingPermissions = false;
     appimageShortcutEnabled = app.source === 'AppImage' && Boolean(app.package_id);
 
     // An AppImage has no package record; its panel describes the file itself.
@@ -368,7 +378,11 @@
             files: [] as string[],
           });
 
-    appDetails = await detailRequest;
+    const details = await detailRequest;
+    // A slower read for a previously-opened app must not replace the app the
+    // user selected last.
+    if (token !== detailsLoadToken) return;
+    appDetails = details;
     loadingDetails = false;
 
     if (app.source === 'RPM' || app.source === 'Flatpak') {
@@ -377,34 +391,49 @@
         packageId: app.package_id,
         source: app.source,
       })
-        .then((result) => (dependencies = result))
+        .then((result) => {
+          if (token === detailsLoadToken) dependencies = result;
+        })
         .catch((error) => console.error('Failed to load dependencies', error))
-        .finally(() => (loadingDependencies = false));
+        .finally(() => {
+          if (token === detailsLoadToken) loadingDependencies = false;
+        });
     }
 
     if (app.source === 'Flatpak' && app.package_id) {
       loadingPermissions = true;
       invoke<FlatpakPermissions>('get_flatpak_permissions', { appId: app.package_id })
-        .then((result) => (flatpakPermissions = result))
+        .then((result) => {
+          if (token !== detailsLoadToken) return;
+          flatpakPermissions = result;
+          flatpakPermissionsOwner = app.package_id;
+        })
         .catch((error) => console.error('Failed to load Flatpak permissions', error))
-        .finally(() => (loadingPermissions = false));
+        .finally(() => {
+          if (token === detailsLoadToken) loadingPermissions = false;
+        });
     }
   }
 
   function closeDetails() {
+    // Drop anything still in flight for this drawer.
+    detailsLoadToken++;
     selectedAppForDetails = null;
     appDetails = null;
     dependencies = [];
     flatpakPermissions = null;
+    flatpakPermissionsOwner = null;
   }
 
   async function toggleFlatpakPermission(key: keyof FlatpakPermissions, value: boolean) {
-    if (!selectedAppForDetails?.package_id || !flatpakPermissions) return;
+    // Write only to the app whose permission switches are on screen.
+    const appId = flatpakPermissionsOwner;
+    if (!appId || !flatpakPermissions || appId !== selectedAppForDetails?.package_id) return;
     const previous = flatpakPermissions[key];
     flatpakPermissions[key] = value;
     try {
       await invoke('set_flatpak_permission', {
-        appId: selectedAppForDetails.package_id,
+        appId,
         permission: key,
         enable: value,
       });
@@ -413,7 +442,10 @@
         'success'
       );
     } catch (error) {
-      flatpakPermissions[key] = previous;
+      // Only roll back the switch that belongs to this request.
+      if (flatpakPermissions && flatpakPermissionsOwner === appId) {
+        flatpakPermissions[key] = previous;
+      }
       uiStore.addToast(`Failed to change the permission: ${error}`, 'error');
     }
   }
@@ -1329,7 +1361,7 @@
       {:else if activeDetailTab === 'permissions'}
         {#if loadingPermissions}
           <div class="loading-inline"><RefreshCw size={20} class="animate-spin-slow" /></div>
-        {:else if flatpakPermissions}
+        {:else if flatpakPermissions && flatpakPermissionsOwner === selectedAppForDetails?.package_id}
           <p class="section-hint">
             Sandbox overrides are saved for your user only. Changing one here changes what the
             application can reach.
