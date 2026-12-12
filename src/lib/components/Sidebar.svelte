@@ -6,6 +6,7 @@
   import { HardDrive, Wifi, Activity, Search, LayoutDashboard, KeyRound, Network } from '@lucide/svelte';
   import { Sun, Moon, Settings } from '@lucide/svelte';
   import { uiStore, type TabId } from '../stores/ui.svelte.ts';
+  import { isAdvancedOnly } from '../utils/tabInfo.ts';
   import { invoke } from '@tauri-apps/api/core';
   import { getVersion } from '@tauri-apps/api/app';
 
@@ -163,7 +164,16 @@
     },
   ];
 
-  let visibleGroups = $derived(groups.filter(group => group.items.length > 0));
+  let visibleGroups = $derived(
+    groups
+      .map(group => ({
+        ...group,
+        items: uiStore.advancedFeatures
+          ? group.items
+          : group.items.filter(item => !isAdvancedOnly(item.id))
+      }))
+      .filter(group => group.items.length > 0)
+  );
 
   function getItemByTabId(id: TabId) {
     for (const g of visibleGroups) {
@@ -257,11 +267,7 @@
                       class="flyout-item"
                       class:active={isItemActive}
                       onclick={() => {
-                        if (item.id === ('theme-settings' as any)) {
-                          uiStore.toggleTheme();
-                        } else {
-                          uiStore.setActiveTab(item.id);
-                        }
+                        uiStore.setActiveTab(item.id);
                         hoveredGroup = null;
                       }}
                       role="menuitem"

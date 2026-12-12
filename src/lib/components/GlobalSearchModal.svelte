@@ -9,6 +9,7 @@
   import { uiStore, type TabId } from '../stores/ui.svelte.ts';
   import { dnfStore } from '../stores/dnfStore.svelte.ts';
   import { portal } from '../actions/portal.ts';
+  import { isAdvancedOnly } from '../utils/tabInfo.ts';
 
   interface SearchItem {
     id: string;
@@ -48,7 +49,7 @@
     if (searchInputRef) searchInputRef.focus();
   }
 
-  const searchItems: SearchItem[] = [
+  let searchItems = $derived.by<SearchItem[]>(() => [
     // ═════════════════════════════════════════════════════════════════════════════
     // 1. TOP-LEVEL PAGES & MODULES
     // ═════════════════════════════════════════════════════════════════════════════
@@ -583,19 +584,6 @@
       subTab: 'dns',
       action: () => { uiStore.navigateTo('network-manager', 'dns'); uiStore.closeSearchModal(); }
     },
-    {
-      id: 'tab-network-speedtest',
-      title: 'Ping Diagnostics & Speedtest',
-      description: 'Test ping latency to global DNS servers and benchmark connection speed',
-      category: 'Tabs',
-      breadcrumb: 'Network › Diagnostics & Speed',
-      icon: Zap,
-      keywords: 'speedtest ping latency test benchmark internet speed bandwidth packet loss',
-      tabId: 'network-manager',
-      subTab: 'speedtest',
-      action: () => { uiStore.navigateTo('network-manager', 'speedtest'); uiStore.closeSearchModal(); }
-    },
-
     // ── Firewall Tabs ──
     {
       id: 'tab-firewall-rules',
@@ -903,11 +891,15 @@
     },
     {
       id: 'action-open-settings',
-      title: 'Open Preferences & AI Assistant Settings',
-      description: 'Configure Ollama endpoints, API keys, AI model selection, and app preferences',
+      title: uiStore.advancedFeatures ? 'Open Preferences & AI Assistant Settings' : 'Open Preferences',
+      description: uiStore.advancedFeatures
+        ? 'Configure Ollama endpoints, API keys, AI model selection, and app preferences'
+        : 'Configure appearance, theme, density, and application preferences',
       category: 'Actions',
       icon: Settings,
-      keywords: 'settings preferences ai ollama gemini openai config key model',
+      keywords: uiStore.advancedFeatures
+        ? 'settings preferences ai ollama gemini openai config key model'
+        : 'settings preferences appearance theme density config',
       action: () => {
         uiStore.closeSearchModal();
         uiStore.openSettingsModal();
@@ -951,18 +943,25 @@
         uiStore.closeSearchModal();
       }
     }
-  ];
+  ]);
+
+  // Advanced-only features stay out of search completely while the toggle is off.
+  let visibleSearchItems = $derived(
+    uiStore.advancedFeatures
+      ? searchItems
+      : searchItems.filter(item => !isAdvancedOnly(item.tabId) && !isAdvancedOnly(item.id))
+  );
 
   // Ranked Filtering: Matches title, breadcrumb, description, keywords
   // Shows searched page at top, then below it its tabs in exact UI sequence
   let filteredItems = $derived.by(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return searchItems;
+    if (!query) return visibleSearchItems;
 
     const terms = query.split(/\s+/).filter(Boolean);
 
     // 1. Calculate relevance score for all items
-    const scoredEntries = searchItems.map((item, originalIndex) => {
+    const scoredEntries = visibleSearchItems.map((item, originalIndex) => {
       let score = 0;
       const titleLower = item.title.toLowerCase();
       const breadcrumbLower = (item.breadcrumb || '').toLowerCase();
@@ -1260,7 +1259,7 @@
           <div class="results-section-label">
             <span>Recommended Pages &amp; Key Subtabs</span>
           </div>
-          {#each searchItems.slice(0, 10) as item, idx (item.id)}
+          {#each visibleSearchItems.slice(0, 10) as item, idx (item.id)}
             {@const ItemIcon = item.icon}
             {@const isSelected = idx === selectedIndex}
             <button

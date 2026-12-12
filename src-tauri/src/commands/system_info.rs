@@ -421,10 +421,12 @@ pub struct DiskMount {
 
 #[tauri::command]
 pub async fn get_disk_usage() -> Result<Vec<DiskMount>, String> {
-    let output_bytes = Command::new("df")
-        .args(["--block-size=1", "--output=source,fstype,size,used,avail,pcent,target"])
-        .output()
+    let mut cmd = Command::new("df");
+    cmd.args(["--block-size=1", "--output=source,fstype,size,used,avail,pcent,target"]);
+    cmd.kill_on_drop(true);
+    let output_bytes = ::tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output())
         .await
+        .map_err(|_| "df did not finish within 20 seconds; a mount may be unresponsive.".to_string())?
         .map_err(|e| e.to_string())?;
 
     let stdout = String::from_utf8_lossy(&output_bytes.stdout).to_string();
@@ -441,7 +443,9 @@ pub async fn get_disk_usage() -> Result<Vec<DiskMount>, String> {
         let free    = parts[4].parse::<u64>().unwrap_or(0);
         let pct_str = parts[5].trim_end_matches('%');
         let percent = pct_str.parse::<f64>().unwrap_or(0.0);
-        let mount   = parts[6].to_string();
+        // The target is the last column and may contain spaces, so take the
+        // rest of the line instead of a single whitespace-split token.
+        let mount   = parts[6..].join(" ");
 
         // Skip pseudo/virtual filesystems
         if fs_type == "tmpfs" || fs_type == "devtmpfs" || fs_type == "overlay"
@@ -1582,81 +1586,6 @@ pub async fn get_failed_services() -> Result<Vec<String>, String> {
         .collect();
 
     Ok(units)
-}
-
-#[derive(serde::Serialize)]
-pub struct StorageDistribution {
-    pub rpm_gb: f64,
-    pub flatpak_gb: f64,
-    pub system_gb: f64,
-}
-
-#[tauri::command]
-pub async fn get_storage_distribution() -> Result<StorageDistribution, String> {
-    // 1. Get RPM size
-    let rpm_gb = match tokio::process::Command::new("rpm")
-        .args(["-qa", "--queryformat", "%{SIZE}\n"])
-        .output()
-        .await
-    {
-        Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let total_bytes: u64 = stdout
-                .lines()
-                .map(|line| line.parse::<u64>().unwrap_or(0))
-                .sum();
-            total_bytes as f64 / (1024.0 * 1024.0 * 1024.0) // GB
-        }
-        Err(_) => 42.0 // fallback
-    };
-
-    // 2. Get Flatpak size
-    let flatpak_gb = match tokio::process::Command::new("flatpak")
-        .args(["list", "--columns=size"])
-        .output()
-        .await
-    {
-        Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let mut total_bytes: u64 = 0;
-            for line in stdout.lines() {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 2 {
-                    let val = parts[0].parse::<f64>().unwrap_or(0.0);
-                    let unit = parts[1].to_lowercase();
-                    let multiplier = if unit.contains("gb") {
-                        1024.0 * 1024.0 * 1024.0
-                    } else if unit.contains("mb") {
-                        1024.0 * 1024.0
-                    } else if unit.contains("kb") {
-                        1024.0
-                    } else {
-                        1.0
-                    };
-                    total_bytes += (val * multiplier) as u64;
-                }
-            }
-            total_bytes as f64 / (1024.0 * 1024.0 * 1024.0) // GB
-        }
-        Err(_) => 12.0 // fallback
-    };
-
-    // 3. Get root disk used size
-    let mut total_used_gb = 62.0; // default/fallback
-    if let Ok(mounts) = get_disk_usage().await {
-        if let Some(root_mount) = mounts.iter().find(|m| m.mount == "/") {
-            total_used_gb = root_mount.used_gb;
-        }
-    }
-
-    // System = Total Used - RPM - Flatpak
-    let system_gb = (total_used_gb - rpm_gb - flatpak_gb).max(8.0);
-
-    Ok(StorageDistribution {
-        rpm_gb,
-        flatpak_gb,
-        system_gb,
-    })
 }
 
 /// Opens a local directory or file in the default desktop file manager (via xdg-open).

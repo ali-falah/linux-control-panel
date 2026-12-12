@@ -355,6 +355,102 @@ pub fn build_privileged_tokio_command(
     Ok((cmd, auth.password().map(|password| password.to_string())))
 }
 
+/// Hard wall-clock limit for a single privileged action. Firewall, Nginx,
+/// user, network-manager and every other helper call runs through the runners
+/// below; none may hold the app (or an authorisation) forever.
+const PRIVILEGED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Upper bound on the stdout/stderr kept from one privileged call. Everything
+/// past this is still read and discarded, so a chatty child never blocks on a
+/// full pipe.
+const MAX_CAPTURED_OUTPUT: usize = 8 * 1024 * 1024;
+
+/// The one marker line appended when a stream is cut at `MAX_CAPTURED_OUTPUT`,
+/// so a caller is never silently handed partial text.
+const OUTPUT_TRUNCATED_MARKER: &[u8] = b"\n[output truncated at 8 MiB]\n";
+
+/// Read one pipe, keeping at most `MAX_CAPTURED_OUTPUT` bytes. The rest is
+/// still read and discarded so the child can never block on a full pipe.
+async fn read_capped<R>(reader: Option<R>) -> std::io::Result<Vec<u8>>
+where
+    R: ::tokio::io::AsyncRead + Unpin,
+{
+    use ::tokio::io::AsyncReadExt;
+
+    let Some(mut reader) = reader else {
+        return Ok(Vec::new());
+    };
+    let mut captured: Vec<u8> = Vec::new();
+    let mut truncated = false;
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = reader.read(&mut buf).await?;
+        if read == 0 {
+            break;
+        }
+        if captured.len() >= MAX_CAPTURED_OUTPUT {
+            truncated = true;
+            continue;
+        }
+        let take = (MAX_CAPTURED_OUTPUT - captured.len()).min(read);
+        captured.extend_from_slice(&buf[..take]);
+        if take < read {
+            truncated = true;
+        }
+    }
+    if truncated {
+        captured.extend_from_slice(OUTPUT_TRUNCATED_MARKER);
+    }
+    Ok(captured)
+}
+
+/// Wait for a spawned privileged child under `PRIVILEGED_TIMEOUT`, capturing a
+/// bounded amount of stdout/stderr. On expiry the child is killed (its
+/// `kill_on_drop` also covers the drop path) and an error naming the program is
+/// returned; no orphan is left behind.
+async fn wait_with_bounded_output(
+    mut child: ::tokio::process::Child,
+    program: &str,
+) -> Result<Output, String> {
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let collect = async {
+        let (status, stdout, stderr) =
+            ::tokio::join!(child.wait(), read_capped(stdout), read_capped(stderr));
+        Ok::<Output, std::io::Error>(Output {
+            status: status?,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
+    };
+
+    match ::tokio::time::timeout(PRIVILEGED_TIMEOUT, collect).await {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(e)) => Err(format!("Failed to run {program} with administrator rights: {e}")),
+        Err(_) => {
+            // The direct child is only the pkexec/sudo launcher. Both privileged
+            // commands are spawned in their own process group, so kill the whole
+            // group first; otherwise the helper it started keeps running with
+            // root rights after the launcher dies. child.kill()/wait() stay as a
+            // fallback and reap the child.
+            if let Some(pid) = child.id() {
+                // SAFETY: the child was spawned with process_group(0), so its
+                // pid is also its process group id; SIGKILL to that group only
+                // reaches this app's own privileged call.
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(format!(
+                "Privileged action timed out after 10 minutes: {program}"
+            ))
+        }
+    }
+}
+
 /// Run a privileged program and capture its output.
 ///
 /// The password (if any) is written to the program's stdin and the stdin is
@@ -367,6 +463,10 @@ pub async fn run_privileged_output(
     use ::tokio::io::AsyncWriteExt;
 
     let (mut cmd, password) = build_privileged_tokio_command(program, args, auth)?;
+    cmd.kill_on_drop(true);
+    // A timed-out call must kill the helper, not just the launcher; the whole
+    // tree shares this process group (see wait_with_bounded_output).
+    cmd.process_group(0);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if password.is_some() {
         cmd.stdin(Stdio::piped());
@@ -385,10 +485,7 @@ pub async fn run_privileged_output(
         }
     }
 
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|e| format!("Failed to run {program} with administrator rights: {e}"))?;
+    let output = wait_with_bounded_output(child, program).await?;
     // Read the authorisation back from PolicyKit; a sudo password is not a
     // PolicyKit authorisation, so nothing is recorded for that path.
     if matches!(auth, RootAuth::Polkit) {
@@ -428,6 +525,10 @@ pub async fn run_privileged_with_stdin_bytes(
         );
     }
     let (mut cmd, password) = build_privileged_tokio_command(program, args, auth)?;
+    cmd.kill_on_drop(true);
+    // Same process-group rule as run_privileged_output: on timeout the group is
+    // killed so no privileged helper is left behind.
+    cmd.process_group(0);
     cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -446,10 +547,7 @@ pub async fn run_privileged_with_stdin_bytes(
         let _ = stdin.shutdown().await;
     }
 
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|e| format!("Failed to run {program} with administrator rights: {e}"))?;
+    let output = wait_with_bounded_output(child, program).await?;
     // Read the authorisation back from PolicyKit instead of starting an
     // app-side timer.
     let _ = refresh_admin_state();
@@ -674,6 +772,7 @@ pub mod tokio {
         capture_stderr: bool,
         current_dir: Option<PathBuf>,
         envs: Vec<(String, String)>,
+        kill_on_drop: bool,
     }
 
     impl Command {
@@ -685,6 +784,7 @@ pub mod tokio {
                 capture_stderr: false,
                 current_dir: None,
                 envs: Vec::new(),
+                kill_on_drop: false,
             }
         }
 
@@ -731,6 +831,12 @@ pub mod tokio {
             self
         }
 
+        /// Kill the child if the owning future is dropped (e.g. on a timeout).
+        pub fn kill_on_drop(&mut self, kill: bool) -> &mut Self {
+            self.kill_on_drop = kill;
+            self
+        }
+
         pub async fn output(&mut self) -> std::io::Result<Output> {
             let mut cmd = ::tokio::process::Command::new(&self.program);
             let privileged = self.program == "pkexec" || self.program == "sudo";
@@ -755,6 +861,7 @@ pub mod tokio {
             for (key, value) in &self.envs {
                 cmd.env(key, value);
             }
+            cmd.kill_on_drop(self.kill_on_drop);
             cmd.stdout(Stdio::piped());
             cmd.stderr(Stdio::piped());
             note_spawn_attempt();
@@ -801,6 +908,7 @@ pub mod tokio {
             for (key, value) in &self.envs {
                 cmd.env(key, value);
             }
+            cmd.kill_on_drop(self.kill_on_drop);
             if self.capture_stdout { cmd.stdout(Stdio::piped()); }
             if self.capture_stderr { cmd.stderr(Stdio::piped()); }
             note_spawn_attempt();

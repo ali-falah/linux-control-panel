@@ -1,5 +1,63 @@
 @import "tailwindcss";
 
+/* ─── Local fonts (bundled — no CDN requests) ───────────────────────── */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/Inter-Regular.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/Inter-Medium.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/Inter-SemiBold.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/Inter-Bold.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/JetBrainsMono-Regular.otf') format('opentype');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/JetBrainsMono-Medium.otf') format('opentype');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/JetBrainsMono-SemiBold.otf') format('opentype');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/JetBrainsMono-Bold.otf') format('opentype');
+}
+
 /* ─── Design Tokens — Obsidian Terminal ─────────────────────────────── */
 @theme {
   --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
@@ -48,7 +106,6 @@
   --color-error: #EF4444;
   --color-error-muted: rgba(239, 68, 68, 0.12);
   --color-danger: var(--color-error);
-  --color-danger-muted: var(--color-error-muted);
   --color-warning: #F59E0B;
   --color-warning-muted: rgba(245, 158, 11, 0.12);
   --color-info: #00daf3;
@@ -107,7 +164,6 @@ html.light-mode, [data-theme="light"] {
   --color-error: #DC2626;            /* Crimson Red #DC2626 */
   --color-error-muted: rgba(220, 38, 38, 0.10);
   --color-danger: var(--color-error);
-  --color-danger-muted: var(--color-error-muted);
   --color-info: #0284C7;             /* Sky Blue #0284C7 */
   --color-info-muted: rgba(2, 132, 199, 0.10);
 
@@ -355,7 +411,7 @@ html.light-mode input[type="checkbox"]:checked::after {
   border-color: #FFFFFF !important;
 }
 
-html.light-mode input:not([type="checkbox"]):not(.search-input):not(.file-filter-input):focus,
+html.light-mode input:not([type="checkbox"]):not(.search-input):focus,
 html.light-mode textarea:focus,
 html.light-mode select:focus {
   border-color: var(--color-accent) !important;
@@ -382,20 +438,11 @@ html.light-mode .header-wrapper {
   border-bottom: none !important;
 }
 
-html.light-mode .card,
-html.light-mode .card-raised,
-html.light-mode .card-glass {
+html.light-mode .card {
   background: #FFFFFF !important;
   border-color: #EDEEF1 !important;
   color: #0F172A !important;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04) !important;
-}
-
-html.light-mode .stat-cards,
-.stat-cards {
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
 }
 
 html.light-mode .card:hover {
@@ -517,15 +564,13 @@ html.light-mode span[style*="color: #3b82f6"] {
 
 /* Active tabs, pills, and buttons must consistently use primary accent color */
 html.light-mode .tab-btn.active,
-html.light-mode .stat-card.active,
 html.light-mode .nav-tab.active {
   background: var(--color-accent) !important;
   color: var(--color-text-on-accent, #FFFFFF) !important;
   border-color: var(--color-accent) !important;
 }
 
-html.light-mode .tab-btn.active *,
-html.light-mode .stat-card.active * {
+html.light-mode .tab-btn.active * {
   color: var(--color-text-on-accent, #FFFFFF) !important;
 }
 
@@ -546,10 +591,7 @@ html.light-mode .modal {
   box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1) !important;
 }
 
-html.light-mode .iface-popover,
-html.light-mode .history-dropdown-menu,
-html.light-mode .flyout-menu-panel,
-html.light-mode .settings-popover-menu {
+html.light-mode .flyout-menu-panel {
   background: #FFFFFF !important;
   border-color: #E2E8F0 !important;
   color: #0F172A !important;
@@ -578,12 +620,6 @@ html.light-mode .badge.Critical {
   border-color: #FCA5A5 !important;
 }
 
-html.light-mode .pill-root-on {
-  background: #DCFCE7 !important;
-  color: #15803D !important;
-  border-color: #86EFAC !important;
-}
-
 html.light-mode .badge-warning {
   background: #FEF3C7 !important;
   color: #92400E !important;
@@ -607,7 +643,6 @@ html.light-mode .badge-outline {
   border-color: #CBD5E1 !important;
 }
 
-html.light-mode .pill-root-off,
 html.light-mode .ts-pill {
   background: #F1F5F9 !important;
   color: #475569 !important;
@@ -718,25 +753,9 @@ body,
   }
 }
 
-@keyframes glowPulse {
-
-  0%,
-  100% {
-    box-shadow: 0 0 5px rgba(0, 218, 243, 0.2);
-  }
-
-  50% {
-    box-shadow: 0 0 12px rgba(0, 218, 243, 0.4);
-  }
-}
-
 /* ─── Utility Classes ────────────────────────────────────────────────── */
 .animate-fade-slide {
   animation: fadeSlideIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.animate-spring {
-  animation: springIn 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-fade {
@@ -787,29 +806,9 @@ body,
   flex-shrink: 0;
 }
 
-.card-raised {
-  background: var(--color-bg-raised);
-  border: 1px solid var(--color-border);
-  border-radius: 14px;
-  padding: 16px 20px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.2);
-}
-
-/* Glass card — for elevated surfaces */
-.card-glass {
-  background: var(--color-bg-surface);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--color-border);
-  border-radius: 14px;
-  padding: 20px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
-}
-
 /* ─── Modal Backdrops & Scroll Lock ─────────────────────────────────── */
 html.modal-open-scroll-lock,
 html.modal-open-scroll-lock body,
-html.modal-open-scroll-lock .dashboard-scrollable-content,
 html.modal-open-scroll-lock .content-area {
   overflow: hidden !important;
 }
@@ -1581,11 +1580,7 @@ tbody tr:last-child td:last-child {
 
 .table-wrap.table-compact table tbody td .col-msg,
 .table-wrap.table-compact table tbody td.col-msg,
-.table-wrap.table-compact table tbody td.col-desc,
-.table-wrap.table-compact table tbody td.col-path,
-.table-wrap.table-compact table tbody td .truncate-path,
 .table-wrap.table-compact table tbody td code,
-.table-compact .truncate-path,
 .table-compact .path-text {
   max-width: 380px;
   overflow: hidden;
@@ -1609,11 +1604,7 @@ tbody tr:last-child td:last-child {
 
 .table-wrap.table-normal table tbody td .col-msg,
 .table-wrap.table-normal table tbody td.col-msg,
-.table-wrap.table-normal table tbody td.col-desc,
-.table-wrap.table-normal table tbody td.col-path,
-.table-wrap.table-normal table tbody td .truncate-path,
 .table-wrap.table-normal table tbody td code,
-.table-normal .truncate-path,
 .table-normal .path-text {
   max-width: 600px;
   overflow: hidden;
@@ -1635,11 +1626,7 @@ tbody tr:last-child td:last-child {
   font-size: 10.5px !important;
 }
 
-.table-wrap.table-spacious table tbody td.col-desc,
-.table-wrap.table-spacious table tbody td.col-path,
-.table-wrap.table-spacious table tbody td .truncate-path,
 .table-wrap.table-spacious table tbody td code,
-.table-spacious .truncate-path,
 .table-spacious .path-text {
   white-space: normal !important;
   word-break: break-word !important;

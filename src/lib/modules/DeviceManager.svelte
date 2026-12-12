@@ -56,6 +56,8 @@
   let liveToken = 0;
   let liveActive = false;
   let refreshBusy = false;
+  /** Last inventory JSON — an unchanged scan is not parsed or re-applied. */
+  let lastInventoryJson = '';
 
   interface HotplugPayload {
     action: 'add' | 'remove' | 'change';
@@ -320,6 +322,10 @@
     refreshBusy = true;
     try {
       const jsonStr: string = await invoke('device_get_all');
+      // lshw output is unchanged when nothing was plugged in; re-parsing and
+      // re-sorting the whole inventory every poll was pure waste.
+      if (jsonStr === lastInventoryJson) return;
+      lastInventoryJson = jsonStr;
       const previous = allDevices;
       const next = applyInventory(JSON.parse(jsonStr));
       const previousKeys = new Set(previous.map(hotplugIdentity));
@@ -364,7 +370,12 @@
 
   function startPolling() {
     if (pollTimer) return;
-    pollTimer = setInterval(() => void refreshQuietly(), 4000);
+    // Fallback only: a full lshw scan is heavy, so poll slowly and never while
+    // the window is hidden (hotplug events still refresh immediately).
+    pollTimer = setInterval(() => {
+      if (uiStore.isThrottled) return;
+      void refreshQuietly();
+    }, 30_000);
     void refreshQuietly();
   }
 
@@ -1026,6 +1037,13 @@
     }
   });
 </script>
+
+<svelte:window
+  onfocus={() => {
+    // Catch up immediately when the polling fallback becomes visible again.
+    if (pollingMode) void refreshQuietly();
+  }}
+/>
 
 <div class="module-page">
   <PageHeader title="Device Manager" description="Hardware inventory, disk diagnostics & motherboard topology">

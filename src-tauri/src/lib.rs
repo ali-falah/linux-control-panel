@@ -11,7 +11,7 @@ use commands::{
     },
     admin::{
         admin_install_helper, admin_mode_off, admin_mode_on, admin_mode_state, admin_policy_repair,
-        admin_policy_status, helper_installed,
+        helper_installed,
     },
     dnf_history::{
         dnf_autoremove, dnf_check, dnf_clean_all, dnf_list_versions, dnf_makecache_cmd,
@@ -25,7 +25,7 @@ use commands::{
         firewall_get_rich_rules, firewall_get_zone_interfaces, firewall_get_all_interfaces,
         firewall_modify_rich_rule, firewall_change_interface_zone, firewall_check_port_listener,
     },
-    flatpak_rpm::{detect_duplicates, list_flatpaks, list_rpms, preview_rpm_removal, remove_flatpak, remove_rpm},
+    flatpak_rpm::{detect_duplicates, preview_rpm_removal, remove_flatpak, remove_rpm},
     hosts_manager::{read_hosts, read_hosts_raw, preview_hosts, write_hosts},
     repo_manager::{add_repo, list_repos, run_makecache, toggle_repo, save_repo_details, test_repo_mirror_speeds, validate_all_repos, delete_repo, clean_repo_cache, bulk_disable_repos, repo_owner_package_removal_preview, repo_remove_owner_package},
     service_manager::{
@@ -33,8 +33,8 @@ use commands::{
         get_boot_times, get_boot_critical_chain, get_unit_dependencies, get_services_status,
     },
     startup_manager::{
-        delete_autostart_entry, list_autostart_entries, list_systemd_units, save_autostart_entry,
-        toggle_autostart, toggle_service_unit,
+        delete_autostart_entry, list_autostart_entries, save_autostart_entry,
+        toggle_autostart,
     },
     user_manager::{
         add_group, add_user, change_password, delete_group, delete_user, list_groups, list_users,
@@ -54,7 +54,7 @@ use commands::{
     },
     shell_env::{
         shell_list_profile_files, shell_read_profile_file, shell_parse_all_exports,
-        shell_get_live_value, shell_write_var, shell_delete_var,
+        shell_write_var, shell_delete_var,
         shell_write_profile_file, shell_create_profile_d_file,
         shell_list_backups, shell_restore_backup,
         shell_parse_path, shell_add_path_entry, shell_remove_path_entry,
@@ -68,7 +68,6 @@ use commands::{
         network_up_connection, network_down_connection,
         network_set_interface_state,
         network_get_vpn_profiles, network_import_vpn_profile, network_create_vpn_profile,
-        network_test_ping, network_test_download, network_test_upload,
     },
     device_manager::{device_get_all, device_get_all_detailed, device_get_smart_drives, device_get_smart_data, device_get_topology, device_trigger_self_test, device_get_pci_driver, device_set_module_state, device_reset_pci_driver, device_start_hotplug_monitor, device_stop_hotplug_monitor},
     app_manager::{
@@ -77,7 +76,7 @@ use commands::{
         scan_local_appimages, register_appimage, read_appimage_icon, delete_appimage,
         launch_desktop_app, reveal_in_file_manager
     },
-    system_info::{get_network_interfaces, get_system_stats, get_system_stats_history, get_disk_usage, get_process_list, get_process_details, kill_process, renice_process, get_network_traffic, get_smart_health, get_os_info, get_distro_info, get_disk_io_stats, get_active_connections, get_current_user, get_system_events, get_network_details, ping_gateway, get_cpu_temperature, get_last_system_update, get_failed_services_count, get_failed_services, get_storage_distribution, open_folder, get_app_version},
+    system_info::{get_network_interfaces, get_system_stats, get_system_stats_history, get_disk_usage, get_process_list, get_process_details, kill_process, renice_process, get_network_traffic, get_smart_health, get_os_info, get_distro_info, get_disk_io_stats, get_active_connections, get_current_user, get_system_events, get_network_details, ping_gateway, get_cpu_temperature, get_last_system_update, get_failed_services_count, get_failed_services, open_folder, get_app_version},
     journal_viewer::{get_journal_logs, count_journal_entries, start_journal_live_stream, stop_journal_live_stream, export_journal_logs_to_file},
     security_auditor::{
         security_run_audit,
@@ -218,7 +217,6 @@ pub fn run() {
             admin_mode_on,
             admin_mode_off,
             admin_mode_state,
-            admin_policy_status,
             admin_policy_repair,
             dnf_read_log,
             dnf_check_lock_status,
@@ -230,16 +228,12 @@ pub fn run() {
             disable_copr,
             list_system_coprs,
             // Flatpak vs RPM
-            list_flatpaks,
-            list_rpms,
             detect_duplicates,
             preview_rpm_removal,
             remove_flatpak,
             remove_rpm,
             // Startup Manager
-            list_systemd_units,
             list_autostart_entries,
-            toggle_service_unit,
             toggle_autostart,
             save_autostart_entry,
             delete_autostart_entry,
@@ -333,7 +327,6 @@ pub fn run() {
             shell_list_profile_files,
             shell_read_profile_file,
             shell_parse_all_exports,
-            shell_get_live_value,
             shell_write_var,
             shell_delete_var,
             shell_write_profile_file,
@@ -360,9 +353,6 @@ pub fn run() {
             network_get_vpn_profiles,
             network_import_vpn_profile,
             network_create_vpn_profile,
-            network_test_ping,
-            network_test_download,
-            network_test_upload,
             // Device Manager
             device_get_all,
             device_get_all_detailed,
@@ -406,7 +396,6 @@ pub fn run() {
             get_disk_io_stats,
             get_active_connections,
             get_current_user,
-            get_storage_distribution,
             get_system_events,
             get_network_details,
             ping_gateway,

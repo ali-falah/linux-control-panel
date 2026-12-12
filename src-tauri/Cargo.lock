@@ -1897,14 +1897,12 @@ dependencies = [
 name = "linux-control-panel"
 version = "0.3.0"
 dependencies = [
- "anyhow",
  "base64 0.22.1",
  "chrono",
  "dirs 5.0.1",
  "env_logger",
  "futures",
  "libc",
- "log",
  "regex",
  "reqwest 0.12.28",
  "serde",

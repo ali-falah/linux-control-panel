@@ -106,6 +106,7 @@
   // Files tab
   let filesLoading = $state(false);
   let selectedFile = $state<ProfileFile | null>(null);
+  let fileLoadToken = 0;
   let fileContent = $state('');
   let savedFileContent = $state('');
   let fileEditorLoading = $state(false);
@@ -208,6 +209,12 @@
 
   $effect(() => {
     if (activeTab === 'path' && pathEntries.length === 0) loadPathEntries();
+  });
+
+  // Leaving the module unmounts the file editor and would discard the draft.
+  $effect(() => {
+    if (!hasFileChanges) return;
+    return uiStore.registerLeaveGuard(() => hasFileChanges);
   });
 
   // ─── Variables tab ─────────────────────────────────────────────────────────
@@ -415,18 +422,41 @@
   }
 
   async function openFile(f: ProfileFile) {
-    selectedFile = f;
+    const token = ++fileLoadToken;
     fileEditorLoading = true;
     try {
-      fileContent = await invoke<string>('shell_read_profile_file', { path: f.path });
-      savedFileContent = fileContent;
+      const content = await invoke<string>('shell_read_profile_file', { path: f.path });
+      // A slower read from a previously-clicked file must not overwrite the
+      // file the user selected last.
+      if (token !== fileLoadToken) return;
+      // Only switch the editor once the content is in hand. Switching first
+      // would pair the old file's text with the new file's path, and Save
+      // would write it to the wrong profile.
+      selectedFile = f;
+      fileContent = content;
+      savedFileContent = content;
       statusStore.setLastCommand(`cat ${f.path}`, 0, true);
     } catch (e) {
+      if (token !== fileLoadToken) return;
       uiStore.addToast(`Cannot read ${f.path}: ${e}`, 'error');
       statusStore.setLastCommand(`cat ${f.path}`, 1, false);
     } finally {
-      fileEditorLoading = false;
+      if (token === fileLoadToken) fileEditorLoading = false;
     }
+  }
+
+  function selectFile(f: ProfileFile) {
+    if (selectedFile?.path === f.path) return;
+    if (hasFileChanges) {
+      uiStore.confirm(
+        'Unsaved File Changes',
+        `${selectedFile?.display_name ?? 'The current file'} has unsaved changes. Opening ${f.display_name} will discard them. Continue?`,
+        () => void openFile(f),
+        true
+      );
+      return;
+    }
+    void openFile(f);
   }
 
   async function saveFile() {
@@ -567,14 +597,14 @@
       ]}
       bind:activeTab={activeTab}
     />
-    {#if aiStore.enabled && !showAiAssistant}
+    {#if uiStore.advancedFeatures && aiStore.enabled && !showAiAssistant}
       <Button variant="ghost" size="sm" onclick={() => showAiAssistant = true} title="Open the AI terminal assistant">
         <Sparkles size={14} style="color: var(--color-accent);" /> AI command
       </Button>
     {/if}
   </PageHeader>
 
-  {#if aiStore.enabled && showAiAssistant}
+  {#if uiStore.advancedFeatures && aiStore.enabled && showAiAssistant}
     <section class="ai-card">
       <div class="ai-head">
         <div class="ai-title">
@@ -995,7 +1025,7 @@
                       type="button"
                       class="file-item"
                       class:selected={selectedFile?.path === f.path}
-                      onclick={() => openFile(f)}
+                      onclick={() => selectFile(f)}
                       id={`shell-file-${f.path}`}
                       title={f.path}
                     >

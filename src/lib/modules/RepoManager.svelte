@@ -407,7 +407,7 @@
       );
       statusStore.setLastCommand(`dnf5 config-manager setopt ${repo.id}.enabled=${newEnabled ? '1' : '0'}`, 0, true);
     } catch (e) {
-      uiStore.addToast(`Failed to toggle repo: ${e}`, 'error');
+      uiStore.handleError(e, 'Failed to toggle repo');
       statusStore.setLastCommand(`dnf5 config-manager setopt ${repo.id}.enabled=${newEnabled ? '1' : '0'}`, 1, false);
     } finally {
       togglingId = null;
@@ -437,7 +437,7 @@
         true
       );
     } catch (e) {
-      uiStore.addToast(`Failed to toggle repo: ${e}`, 'error');
+      uiStore.handleError(e, 'Failed to toggle repo');
       statusStore.setLastCommand(
         `dnf5 config-manager setopt ${repo.id}.enabled=${newEnabled ? '1' : '0'}`,
         1,

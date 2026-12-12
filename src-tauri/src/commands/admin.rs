@@ -246,24 +246,6 @@ pub async fn admin_mode_state() -> AdminModeState {
     read_admin_mode_state()
 }
 
-/// Check the installed PolicyKit action definitions at startup or on demand.
-/// A missing, stale or weakened file is reported as an error; the helper and
-/// the Polkit call path also refuse to proceed.
-///
-/// A rules.d file this user cannot read (Fedora ships `0750 root:polkitd`) is
-/// not an error: only the helper, running as root, can see it. Reporting it as
-/// broken would offer a "repair" that writes a correct rule and then fails the
-/// very same check.
-#[tauri::command]
-pub async fn admin_policy_status() -> Result<(), String> {
-    crate::utils::root_policy::verify_installed_polkit_policy()?;
-    match crate::utils::root_policy::polkit_rule_check() {
-        crate::utils::root_policy::PolkitRuleCheck::Verified
-        | crate::utils::root_policy::PolkitRuleCheck::Unreadable(_) => Ok(()),
-        crate::utils::root_policy::PolkitRuleCheck::Mismatch(message) => Err(message),
-    }
-}
-
 /// Install (or repair) the rules.d rule that turns the helper's authorisation
 /// into a *kept* one, then read it back.
 ///

@@ -530,7 +530,19 @@ fn format_log_timestamp(raw: &str) -> String {
 }
 
 #[tauri::command]
-pub fn dnf_read_log() -> Result<String, String> {
+pub async fn dnf_read_log() -> Result<String, String> {
+    // Reading a multi-megabyte log and running journalctl is blocking work:
+    // keep it off the async runtime so a slow read cannot freeze other IPC.
+    tokio::task::spawn_blocking(read_dnf_log_blocking)
+        .await
+        .map_err(|e| format!("Failed to read the package manager log: {e}"))?
+}
+
+/// Only the newest lines are shown. A multi-megabyte log is never transferred
+/// and rendered in full; the whole transaction stays in the log/journal.
+const MAX_LOG_LINES: usize = 5_000;
+
+fn read_dnf_log_blocking() -> Result<String, String> {
     // DNF5 (Fedora 41+) no longer writes /var/log/dnf.log — every transaction
     // goes to the systemd journal instead. Reading the stale file would show
     // the user a log from months ago while the real upgrade output is only in
@@ -564,7 +576,11 @@ pub fn dnf_read_log() -> Result<String, String> {
 
     let content = std::fs::read_to_string(path).map_err(|e| format!("Failed to read {path}: {e}"))?;
 
-    Ok(format_log_lines(&content))
+    // Keep only the newest lines (the file is ordered oldest first).
+    let tail: Vec<&str> = content.lines().rev().take(MAX_LOG_LINES).collect();
+    let tail: Vec<&str> = tail.into_iter().rev().collect();
+
+    Ok(format_log_lines(&tail.join("\n")))
 }
 
 /// Read the DNF5 transaction log from the systemd journal (DNF5 does not

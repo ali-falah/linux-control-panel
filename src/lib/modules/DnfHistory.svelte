@@ -299,14 +299,20 @@
   function toggleLogFollow() {
     logFollow = !logFollow;
     if (logFollow) {
-      logFollowTimer = setInterval(async () => {
-        await loadDnfLog();
-        logCurrentPage = totalLogPages;
+      logFollowTimer = setInterval(() => {
+        if (uiStore.isThrottled) return;
+        void followDnfLog();
       }, 5000);
     } else if (logFollowTimer) {
       clearInterval(logFollowTimer);
       logFollowTimer = null;
     }
+  }
+
+  /** Follow tick: re-read without blanking the pane, then jump to the newest page. */
+  async function followDnfLog() {
+    await loadDnfLog({ silent: true });
+    logCurrentPage = totalLogPages;
   }
 
   function setLogPage(p: number) {
@@ -315,21 +321,31 @@
     else logCurrentPage = p;
   }
 
-  async function loadDnfLog() {
+  let logReadInFlight = false;
+
+  async function loadDnfLog(opts: { silent?: boolean } = {}) {
+    // A tick while a read is still running is skipped, not queued.
+    if (logReadInFlight) return;
+    logReadInFlight = true;
     loadingLog = true;
-    dnfLogContent = '';
-    logCurrentPage = 1;
-    statusStore.setBusy('Loading DNF log…');
+    if (!opts.silent) statusStore.setBusy('Loading DNF log…');
     try {
-      dnfLogContent = await invoke('dnf_read_log');
+      const content = await invoke<string>('dnf_read_log');
+      // Replace the pane only after a successful read: the previous content
+      // and page stay visible while following.
+      dnfLogContent = content;
+      logCurrentPage = 1;
       statusStore.setLastCommand('cat /var/log/dnf5.log', 0, true);
     } catch (e) {
-      uiStore.addToast(`Failed to load DNF log: ${e}`, 'error');
-      dnfLogContent = `Error: ${e}`;
-      statusStore.setLastCommand('cat /var/log/dnf5.log', 1, false);
+      if (!opts.silent) {
+        uiStore.addToast(`Failed to load DNF log: ${e}`, 'error');
+        dnfLogContent = `Error: ${e}`;
+        statusStore.setLastCommand('cat /var/log/dnf5.log', 1, false);
+      }
     } finally {
       loadingLog = false;
-      statusStore.clearBusy();
+      logReadInFlight = false;
+      if (!opts.silent) statusStore.clearBusy();
     }
   }
 
@@ -353,7 +369,7 @@
   }
 
   /** Last 40 lines of upgradeOutput — what the AI conflict explainer reads. */
-  let terminalLines = $derived(() => {
+  let terminalLines = $derived.by(() => {
     const lines = dnfStore.upgradeOutput.split('\n');
     return lines.slice(Math.max(0, lines.length - 40)).join('\n');
   });
@@ -369,9 +385,11 @@
       ? (dnfStore.upgradeSummary?.errors ?? []).join('\n')
       : dnfStore.upgradeOutput
   );
-  let upgradeLogLineCount = $derived(
-    upgradeLogText.length === 0 ? 0 : upgradeLogText.split('\n').length
-  );
+  let upgradeLogLineCount = $derived.by(() => {
+    const errors = dnfStore.upgradeSummary?.errors ?? [];
+    if (showFailedOnly && errors.length > 0) return errors.length;
+    return dnfStore.upgradeOutputLineCount;
+  });
 
   // Keep the live tail at the newest line unless the user scrolled up to read
   // earlier output.
@@ -958,6 +976,12 @@
   });
 </script>
 
+<svelte:window
+  onfocus={() => {
+    if (logFollow) void followDnfLog();
+  }}
+/>
+
 <div class="module-page">
   <PageHeader title="Packages & Updates" subtitle="Manage packages, view history, and perform system upgrades">
     {#if activeTab === 'history'}
@@ -1024,7 +1048,7 @@
         <ListTree size={13} /> Versions
       </Button>
     {:else if activeTab === 'logs'}
-      <button class="header-refresh-btn" onclick={loadDnfLog} disabled={loadingLog}>
+      <button class="header-refresh-btn" onclick={() => loadDnfLog()} disabled={loadingLog}>
         <RefreshCw size={13} class={loadingLog ? 'animate-spin-slow' : ''} /> Refresh
       </button>
     {:else if activeTab === 'maintenance'}
@@ -1156,8 +1180,8 @@
                   <Ban size={13} /> Stop watching
                 </Button>
               {:else}
-                {#if aiStore.enabled}
-                  <Button variant="outline" size="sm" onclick={() => aiStore.explainDnfConflict(terminalLines())} title="Analyze upgrade errors with AI">
+                {#if uiStore.advancedFeatures && aiStore.enabled}
+                  <Button variant="outline" size="sm" onclick={() => aiStore.explainDnfConflict(terminalLines)} title="Analyze upgrade errors with AI">
                     <Sparkles size={13} style="color:var(--color-accent);" /> AI Explain Conflict
                   </Button>
                 {/if}
@@ -1263,20 +1287,21 @@
             <div class="upgrade-log-surface">
               <div class="upgrade-log-toolbar">
                 <div class="upgrade-log-heading">
-                  <span class="upgrade-log-title">Full Upgrade Log</span>
+                  <span class="upgrade-log-title">Upgrade Log · Latest Lines</span>
                   <span class="upgrade-log-count">
                     {upgradeLogLineCount.toLocaleString()} line{upgradeLogLineCount === 1 ? '' : 's'}
                     {#if showFailedOnly && (dnfStore.upgradeSummary?.errors.length ?? 0) > 0}
                       · failed only
                     {/if}
                   </span>
+                  <span class="upgrade-terminal-hint">Full transaction · DNF log / journal</span>
                 </div>
                 <Button
                   variant="outline"
                   size="sm"
                   onclick={copyUpgradeLog}
                   disabled={upgradeLogLineCount === 0}
-                  title="Copy the full log to the clipboard"
+                  title="Copy the visible log lines to the clipboard"
                 >
                   <Copy size={12} />
                   <span>{copiedUpgradeLog ? 'Copied' : 'Copy log'}</span>

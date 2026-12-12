@@ -548,6 +548,30 @@ async fn flatpak_size(app_id: &str) -> u64 {
     0
 }
 
+/// `flatpak list --columns=size` prints a human size such as "2.1 MB" (decimal)
+/// or "1.5 GiB" (binary). Approximate it in bytes, or `None` when the value is
+/// not understood so the caller can fall back to `flatpak info --show-size`.
+fn parse_flatpak_size(value: &str) -> Option<u64> {
+    let mut fields = value.split_whitespace();
+    let amount = fields.next()?.parse::<f64>().ok()?;
+    if !amount.is_finite() || amount < 0.0 {
+        return None;
+    }
+    let multiplier: f64 = match fields.next().unwrap_or("B").to_ascii_lowercase().as_str() {
+        "b" | "byte" | "bytes" => 1.0,
+        "kb" => 1_000.0,
+        "kib" => 1_024.0,
+        "mb" => 1_000_000.0,
+        "mib" => 1_048_576.0,
+        "gb" => 1_000_000_000.0,
+        "gib" => 1_073_741_824.0,
+        "tb" => 1_000_000_000_000.0,
+        "tib" => 1_099_511_627_776.0,
+        _ => return None,
+    };
+    Some((amount * multiplier) as u64)
+}
+
 /// When Flatpak last deployed this application.
 ///
 /// `flatpak list` has no install time, and `flatpak history` prints times
@@ -646,22 +670,24 @@ pub async fn get_app_metas(items: Vec<AppMetaRequest>) -> Vec<AppMeta> {
         .map(|(index, item)| (index, item.package_id.clone()))
         .collect();
 
-    let flatpak_versions: HashMap<String, String> = {
-        let mut versions = HashMap::new();
+    let flatpak_list: HashMap<String, (String, Option<u64>)> = {
+        let mut entries = HashMap::new();
         if items.iter().any(|item| item.source == "Flatpak") {
             if let Ok(output) = tokio::process::Command::new("flatpak")
-                .args(["list", "--app", "--columns=application,version"])
+                .args(["list", "--app", "--columns=application,version,size"])
                 .output()
                 .await
             {
                 for line in String::from_utf8_lossy(&output.stdout).lines() {
-                    if let Some((id, version)) = line.split_once('\t') {
-                        versions.insert(id.trim().to_string(), version.trim().to_string());
-                    }
+                    let mut fields = line.splitn(3, '\t');
+                    let Some(id) = fields.next() else { continue };
+                    let version = fields.next().unwrap_or_default().trim().to_string();
+                    let size = fields.next().and_then(parse_flatpak_size);
+                    entries.insert(id.trim().to_string(), (version, size));
                 }
             }
         }
-        versions
+        entries
     };
 
     if !native.is_empty() {
@@ -703,12 +729,18 @@ pub async fn get_app_metas(items: Vec<AppMetaRequest>) -> Vec<AppMeta> {
         match item.source.as_str() {
             "Flatpak" => {
                 if crate::commands::flatpak_rpm::is_safe_package_id(&item.package_id) {
+                    let listed = flatpak_list.get(&item.package_id);
+                    // The batched list already carries the size (human units);
+                    // only ask `flatpak info` when the line had no usable size.
+                    let size_bytes = match listed.and_then(|(_, size)| *size) {
+                        Some(size) => size,
+                        None => flatpak_size(&item.package_id).await,
+                    };
                     result[index] = AppMeta {
-                        size_bytes: flatpak_size(&item.package_id).await,
+                        size_bytes,
                         install_date: flatpak_install_time(&item.package_id),
-                        version: flatpak_versions
-                            .get(&item.package_id)
-                            .cloned()
+                        version: listed
+                            .map(|(version, _)| version.clone())
                             .unwrap_or_default(),
                     };
                 }

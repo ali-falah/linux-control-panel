@@ -251,7 +251,11 @@ pub async fn get_services_status(names: Vec<String>, user_mode: Option<bool>) ->
         cmd.arg(name);
     }
 
-    let output = cmd.output().await.map_err(|e| e.to_string())?;
+    cmd.kill_on_drop(true);
+    let output = ::tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output())
+        .await
+        .map_err(|_| "systemctl show did not finish within 20 seconds.".to_string())?
+        .map_err(|e| e.to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     let mut results = Vec::new();
@@ -699,10 +703,12 @@ pub async fn get_service_logs(name: String, lines: Option<u32>, user_mode: Optio
     let boot = boot.unwrap_or(false);
 
     let args = service_log_args(&name, &lines_str, is_user, boot);
-    let output = Command::new("journalctl")
-        .args(&args)
-        .output()
+    let mut cmd = Command::new("journalctl");
+    cmd.args(&args);
+    cmd.kill_on_drop(true);
+    let output = ::tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output())
         .await
+        .map_err(|_| "journalctl did not finish within 30 seconds.".to_string())?
         .map_err(|e| format!("Failed to run journalctl: {e}"))?;
 
     if !output.status.success() {

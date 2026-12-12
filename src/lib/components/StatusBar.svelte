@@ -157,13 +157,21 @@
   }
 
   $effect(() => {
-    loadInterfaces();
     loadDistro();
 
-    // Refresh every 30 seconds
-    const interval = setInterval(loadInterfaces, 30_000);
+    const poll = () => {
+      if (uiStore.isThrottled) return;
+      void loadInterfaces();
+    };
+
+    // Refresh every 30 seconds, but never while the window is hidden, and
+    // catch up immediately when it becomes visible again.
+    poll();
+    const interval = setInterval(poll, 30_000);
+    window.addEventListener('focus', poll);
     return () => {
       clearInterval(interval);
+      window.removeEventListener('focus', poll);
     };
   });
 </script>

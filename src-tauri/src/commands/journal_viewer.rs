@@ -205,32 +205,42 @@ pub async fn get_journal_logs(
 
     // Stream the output instead of buffering the whole thing in one String
     let mut reader = BufReader::new(stdout).lines();
-    let mut entries: Vec<JournalEntry> = Vec::with_capacity(limit.min(4096));
-    let mut truncated = false;
 
-    while let Some(line) = reader
-        .next_line()
-        .await
-        .map_err(|e| format!("Failed to read journalctl output: {e}"))?
-    {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(entry) = parse_journal_line(&line) {
-            if let Some(ref cursor) = cursor_filter {
-                if entry.cursor == *cursor {
-                    continue;
+    let read = ::tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let mut entries: Vec<JournalEntry> = Vec::with_capacity(limit.min(4096));
+        let mut truncated = false;
+
+        while let Some(line) = reader
+            .next_line()
+            .await
+            .map_err(|e| format!("Failed to read journalctl output: {e}"))?
+        {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(entry) = parse_journal_line(&line) {
+                if let Some(ref cursor) = cursor_filter {
+                    if entry.cursor == *cursor {
+                        continue;
+                    }
+                }
+                entries.push(entry);
+                if entries.len() > limit {
+                    truncated = true;
+                    break;
                 }
             }
-            entries.push(entry);
-            if entries.len() > limit {
-                truncated = true;
-                break;
-            }
         }
-    }
+
+        Ok::<_, String>((entries, truncated))
+    })
+    .await;
 
     let _ = child.kill().await;
+
+    let (mut entries, truncated) = read.map_err(|_| {
+        "Fetching journal logs took too long; narrow the range and try again.".to_string()
+    })??;
 
     // Without a cursor journalctl emits oldest first; with --reverse it is
     // already newest first. Both paths want newest first.

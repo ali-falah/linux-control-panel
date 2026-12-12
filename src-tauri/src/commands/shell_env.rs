@@ -596,27 +596,6 @@ pub async fn shell_parse_all_exports() -> Result<Vec<ShellVarGroup>, String> {
     Ok(groups)
 }
 
-#[tauri::command]
-pub async fn shell_get_live_value(name: String) -> Result<String, String> {
-    if !is_valid_var_name(&name) {
-        return Err(format!("Invalid environment variable name: '{name}'"));
-    }
-    // The name is a positional parameter, never spliced into the script.
-    let args = vec![
-        String::from("-l"),
-        String::from("-c"),
-        String::from("printenv \"$1\""),
-        String::from("lcp-printenv"),
-        name,
-    ];
-    let out = Command::new(login_shell())
-        .args(&args)
-        .output()
-        .await
-        .map_err(|e| format!("Failed to read the live value: {e}"))?;
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
 /// Replace exactly one line. The line number comes from the parse the user is
 /// looking at; if the file moved on, the old line no longer matches and the
 /// write is refused instead of touching a different line.
