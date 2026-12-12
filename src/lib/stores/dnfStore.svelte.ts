@@ -65,6 +65,8 @@ export interface DnfDryRunResult {
 const HANG_THRESHOLD_MS = 60_000;
 /** The live terminal keeps only the newest lines of a running transaction. */
 const UPGRADE_OUTPUT_MAX_LINES = 5_000;
+/** Let the tail grow this far past the cap before paying the O(n) trim. */
+const UPGRADE_OUTPUT_TRIM_SLACK_LINES = 500;
 /** Cap for the summary/error lines buildSummary needs after a tail trim. */
 const SUMMARY_LINE_MAX = 2_000;
 const SUMMARY_LINE_KEEP_HEAD = 500;
@@ -365,7 +367,9 @@ class DnfStore {
 
   /** Keep only the newest lines so a long transaction cannot grow memory. */
   private trimOutputTail() {
-    if (this.upgradeOutputLineCount <= UPGRADE_OUTPUT_MAX_LINES) return;
+    // Re-splitting and rejoining the whole tail is O(n); let it grow a little
+    // past the cap so it runs roughly ten times less often on a chatty upgrade.
+    if (this.upgradeOutputLineCount <= UPGRADE_OUTPUT_MAX_LINES + UPGRADE_OUTPUT_TRIM_SLACK_LINES) return;
     const lines = this.upgradeOutput.split('\n');
     this.upgradeOutput = lines.slice(-UPGRADE_OUTPUT_MAX_LINES).join('\n');
     this.upgradeOutputLineCount = UPGRADE_OUTPUT_MAX_LINES;

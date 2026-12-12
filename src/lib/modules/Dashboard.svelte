@@ -43,7 +43,7 @@
   let systemStats = $state<any>(null);
   let diskUsage = $state<any[]>([]);
   let networkInterfaces = $state<any[]>([]);
-  let appFootprint = $state<Record<'Flatpak' | 'RPM', { count: number; sizeBytes: number; sizesLoaded: number }> | null>(null);
+  let appFootprint = $state<Record<'Flatpak' | 'RPM', { count: number; sizeBytes: number }> | null>(null);
   let appFootprintError = $state(false);
 
   // Initial Top Processes (Guarantees immediate rich rendering without empty layout flash)
@@ -1335,8 +1335,7 @@
           : [];
         return [source, {
           count: packageIds[source].length,
-          sizeBytes: metas.reduce((total, meta) => total + (meta?.size_bytes ?? 0), 0),
-          sizesLoaded: metas.length
+          sizeBytes: metas.reduce((total, meta) => total + (meta?.size_bytes ?? 0), 0)
         }] as const;
       }));
       appFootprint = Object.fromEntries(summaries) as typeof appFootprint;
@@ -2319,7 +2318,6 @@
                   <span class="footprint-summary-meta">
                     {#if stats}
                       {stats.count} {stats.count === 1 ? 'app' : 'apps'}
-                      {#if stats.sizesLoaded < stats.count} · size partly unavailable{/if}
                     {:else if appFootprintError}
                       Details unavailable
                     {:else}

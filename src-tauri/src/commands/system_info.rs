@@ -443,7 +443,9 @@ pub async fn get_disk_usage() -> Result<Vec<DiskMount>, String> {
         let free    = parts[4].parse::<u64>().unwrap_or(0);
         let pct_str = parts[5].trim_end_matches('%');
         let percent = pct_str.parse::<f64>().unwrap_or(0.0);
-        let mount   = parts[6].to_string();
+        // The target is the last column and may contain spaces, so take the
+        // rest of the line instead of a single whitespace-split token.
+        let mount   = parts[6..].join(" ");
 
         // Skip pseudo/virtual filesystems
         if fs_type == "tmpfs" || fs_type == "devtmpfs" || fs_type == "overlay"

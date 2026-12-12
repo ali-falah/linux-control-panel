@@ -429,7 +429,21 @@ async fn wait_with_bounded_output(
         Ok(Ok(output)) => Ok(output),
         Ok(Err(e)) => Err(format!("Failed to run {program} with administrator rights: {e}")),
         Err(_) => {
+            // The direct child is only the pkexec/sudo launcher. Both privileged
+            // commands are spawned in their own process group, so kill the whole
+            // group first; otherwise the helper it started keeps running with
+            // root rights after the launcher dies. child.kill()/wait() stay as a
+            // fallback and reap the child.
+            if let Some(pid) = child.id() {
+                // SAFETY: the child was spawned with process_group(0), so its
+                // pid is also its process group id; SIGKILL to that group only
+                // reaches this app's own privileged call.
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
             let _ = child.kill().await;
+            let _ = child.wait().await;
             Err(format!(
                 "Privileged action timed out after 10 minutes: {program}"
             ))
@@ -450,6 +464,9 @@ pub async fn run_privileged_output(
 
     let (mut cmd, password) = build_privileged_tokio_command(program, args, auth)?;
     cmd.kill_on_drop(true);
+    // A timed-out call must kill the helper, not just the launcher; the whole
+    // tree shares this process group (see wait_with_bounded_output).
+    cmd.process_group(0);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if password.is_some() {
         cmd.stdin(Stdio::piped());
@@ -509,6 +526,9 @@ pub async fn run_privileged_with_stdin_bytes(
     }
     let (mut cmd, password) = build_privileged_tokio_command(program, args, auth)?;
     cmd.kill_on_drop(true);
+    // Same process-group rule as run_privileged_output: on timeout the group is
+    // killed so no privileged helper is left behind.
+    cmd.process_group(0);
     cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
