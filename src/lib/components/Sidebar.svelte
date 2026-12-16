@@ -9,6 +9,7 @@
   import { isAdvancedOnly } from '../utils/tabInfo.ts';
   import { invoke } from '@tauri-apps/api/core';
   import { getVersion } from '@tauri-apps/api/app';
+  import appIconMark from '../../assets/app-icon-mark.png';
 
   let appVersion = $state('...');
   let currentUsername = $state('user');
@@ -193,7 +194,7 @@
   <!-- Logo -->
   <button class="sidebar-logo" onclick={() => uiStore.toggleSidebar()} title={uiStore.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
     <span class="logo-icon" aria-hidden="true">
-      <img src="/app-icon-mark.png" alt="" class="logo-img" />
+      <img src={appIconMark} alt="" class="logo-img" />
     </span>
     {#if !uiStore.sidebarCollapsed}
       <div class="logo-text">
@@ -601,27 +602,30 @@
     display: grid;
     place-items: center;
     flex-shrink: 0;
-    overflow: visible;
-    border: none;
+    overflow: hidden;
     border-radius: 10px;
-    background:
-      linear-gradient(145deg,
-        color-mix(in srgb, var(--color-accent) 30%, #ffffff),
-        color-mix(in srgb, var(--color-accent) 8%, #ffffff));
-    box-shadow: 0 5px 16px -7px var(--color-accent-glow);
-    transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+    background: linear-gradient(145deg,
+      color-mix(in srgb, var(--color-accent) 78%, #ffffff),
+      var(--color-accent) 55%,
+      color-mix(in srgb, var(--color-accent) 82%, #000000));
+    box-shadow:
+      0 4px 12px -4px color-mix(in srgb, var(--color-accent) 55%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35),
+      inset 0 -1px 1px rgba(0, 0, 0, 0.18);
+    transition: transform 0.18s ease, box-shadow 0.18s ease;
   }.sidebar-logo:hover .logo-icon {
     transform: translateY(-1px);
-    background:
-      linear-gradient(145deg,
-        color-mix(in srgb, var(--color-accent) 38%, #ffffff),
-        color-mix(in srgb, var(--color-accent) 14%, #ffffff));
-    box-shadow: 0 8px 20px -7px var(--color-accent-glow);
+    box-shadow:
+      0 8px 18px -5px color-mix(in srgb, var(--color-accent) 60%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, 0.4),
+      inset 0 -1px 1px rgba(0, 0, 0, 0.18);
   }.logo-img {
-    width: 24px;
-    height: 26px;
+    height: 29px;
+    width: auto;
+    max-width: 30px;
     object-fit: contain;
-    filter: drop-shadow(0 1px 2px rgba(2, 12, 24, 0.18));
+    filter: drop-shadow(0 1px 1.5px rgba(6, 20, 25, 0.35));
+    pointer-events: none;
   }.logo-text {
     display: flex;
     flex-direction: column;

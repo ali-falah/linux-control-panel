@@ -597,14 +597,18 @@ pub async fn run_privileged_script_with_args(
     let argv = privileged_script_argv(&shell, script, args);
     let mut cmd = ::tokio::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]);
+    cmd.kill_on_drop(true);
+    cmd.process_group(0);
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
     note_spawn_attempt();
-    let output = cmd
-        .output()
-        .await
+    let child = cmd
+        .spawn()
         .map_err(|e| std::io::Error::new(e.kind(), format!("Failed to run the administrator script: {e}")))?;
+    let output = wait_with_bounded_output(child, "the administrator script")
+        .await
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     if output.status.success() {
         let _ = refresh_admin_state();
     }

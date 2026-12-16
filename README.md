@@ -115,7 +115,7 @@ sudo dnf install -y nodejs npm
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-org/linux-control-panel
+git clone https://github.com/ali-falah/linux-control-panel
 cd linux-control-panel
 
 # Install frontend dependencies
@@ -126,16 +126,41 @@ npm run tauri:dev
 
 # Production Build (native package for the host: RPM on Fedora, DEB on Debian/Ubuntu)
 npm run tauri:build
+
+# Build the AppImage as well
+npm run tauri:build:appimage
 ```
 
-Build outputs will be generated in `src-tauri/target/release/bundle/`:
-- `rpm/linux-control-panel-*.x86_64.rpm`
-- `appimage/linux-control-panel_*.AppImage`
+Build outputs will be generated in `src-tauri/target/release/bundle/` (the product name is `Control Panel`, so filenames contain a space):
+- `rpm/Control Panel-*.x86_64.rpm`
+- `appimage/Control Panel_*.AppImage`
 
 ### Install RPM Package
 
 ```bash
-sudo dnf install ./src-tauri/target/release/bundle/rpm/linux-control-panel-*.x86_64.rpm
+sudo dnf install ./src-tauri/target/release/bundle/rpm/Control\ Panel-*.x86_64.rpm
+```
+
+### Install AppImage
+
+Download the release assets (`Control Panel_*.AppImage`, `lcp-admin`, `com.controlpanel.pkexec.policy`, `50-linux-control-panel.rules`) into the same directory and make the AppImage executable:
+
+```bash
+chmod +x "Control Panel_0.3.0_amd64.AppImage"
+```
+
+The AppImage is **not a complete package**: it does not install the root helper `lcp-admin` or the PolicyKit policy/rules, and the app only uses `/usr/local/libexec/lcp-admin` or `/usr/bin/lcp-admin` (`src-tauri/src/commands/admin.rs:21-24`). Without these files, privileged actions do not work. Install them once from the release assets:
+
+```bash
+sudo install -m 0755 -o root -g root lcp-admin /usr/local/libexec/lcp-admin
+sudo install -m 644 com.controlpanel.pkexec.policy /usr/share/polkit-1/actions/
+sudo install -m 644 50-linux-control-panel.rules /etc/polkit-1/rules.d/
+```
+
+See [PolicyKit Configuration](#-policykit-configuration) for details. The AppImage requires FUSE 2 at runtime; without it, run it with `--appimage-extract-and-run`:
+
+```bash
+"./Control Panel_0.3.0_amd64.AppImage" --appimage-extract-and-run
 ```
 
 ---
@@ -179,13 +204,8 @@ by the rules.d rule shipped by the RPM/DEB package at
 `/etc/polkit-1/rules.d/50-linux-control-panel.rules` — it matches the helper's
 two paths and nothing else. The helper's `install_polkit_rule` action can
 repair or reinstall that rule. AppImage builds do not install host system
-policy; install the policy and rule manually when using an AppImage:
-
-```bash
-sudo install -D -m 0644 -o root -g root \
-  src-tauri/polkit/50-linux-control-panel.rules \
-  /etc/polkit-1/rules.d/50-linux-control-panel.rules
-```
+policy; when using an AppImage, install the helper, policy and rule manually
+as shown in [Install AppImage](#install-appimage).
 
 When the rule is missing, the status bar's admin-mode toggle reports it and
 offers a **Repair** button: one PolicyKit prompt runs the helper's
