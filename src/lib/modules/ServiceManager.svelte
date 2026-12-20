@@ -23,13 +23,12 @@
   import EmptyState from '../components/ui/EmptyState.svelte';
   import Card from '../components/ui/Card.svelte';
   import KpiCard from '../components/ui/KpiCard.svelte';
-  import BulkActionBar from '../components/ui/BulkActionBar.svelte';
   import ServiceManagerModals from './service-manager/ServiceManagerModals.svelte';
   import ServiceDrawer from './service-manager/ServiceDrawer.svelte';
   import type { AutostartEntry, ServiceAction, ServiceUnit } from './service-manager/types';
   import { loadRecoveryWarning, persistRecoveryWarning, reduceRecoveryWarning } from '../utils/serviceRecovery';
   import {
-    bootEnableState, bulkActionConfirmation, selectableUnitNames, SERVICE_ACTION_LABELS
+    bootEnableState, SERVICE_ACTION_LABELS
   } from '../utils/serviceUnits';
 
   let recoveryWarning = $state<string | null>(
@@ -127,17 +126,6 @@
   let activePanel = $state<'logs' | 'editor' | 'dependencies' | null>(null);
   let panelOpen = $state(false);
   let actionInProgress = $state<string | null>(null);
-  let bulkInProgress = $state(false);
-  let bulkCancelled = $state(false);
-  let bulkProgress = $state<{ action: ServiceAction | null; done: number; total: number }>({ action: null, done: 0, total: 0 });
-  let bulkResult = $state<{
-    action: ServiceAction;
-    succeeded: string[];
-    failed: Array<{ name: string; error: string }>;
-    remaining: string[];
-    cancelled: boolean;
-  } | null>(null);
-  let selectedUnitNames = $state<Set<string>>(new Set());
 
   // Context Menu State for Services
   let contextMenu = $state<{
@@ -430,11 +418,6 @@
   });
   const totalPages = $derived(Math.ceil(sortedUnits.length / itemsPerPage) || 1);
   const paginatedUnits = $derived(sortedUnits.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage));
-  const selectablePageNames = $derived(selectableUnitNames(paginatedUnits));
-  const allPageSelected = $derived(
-    selectablePageNames.length > 0 && selectablePageNames.every(name => selectedUnitNames.has(name))
-  );
-  const selectedActionableNames = $derived(selectablePageNames.filter(name => selectedUnitNames.has(name)));
 
   function sortServices(key: 'name' | 'state' | 'file') {
     if (serviceSortKey === key) {
@@ -455,13 +438,9 @@
     return asc ? 'ascending' : 'descending';
   }
 
-  $effect(() => { filter; statusFilter; currentPage = 1; selectedUnitNames = new Set(); });
+  $effect(() => { filter; statusFilter; currentPage = 1; });
   $effect(() => {
     if (currentPage > totalPages) currentPage = totalPages;
-  });
-  $effect(() => {
-    currentPage;
-    selectedUnitNames = new Set();
   });
 
   function activeStateBadge(state: string): string {
@@ -474,7 +453,6 @@
   }
 
   async function load() {
-    selectedUnitNames = new Set();
     highlightedUnit = null;
     loading = true;
     statusStore.setBusy(`Loading ${userScope ? 'user' : 'system'} service units…`);
@@ -593,83 +571,6 @@
   function openLogs(unit: ServiceUnit) { openPanel(unit, 'logs'); }
   function openEditor(unit: ServiceUnit) { openPanel(unit, 'editor'); }
   function openDependencies(unit: ServiceUnit) { openPanel(unit, 'dependencies'); }
-
-  function toggleUnitSelection(name: string) {
-    if (bulkInProgress || !selectablePageNames.includes(name)) return;
-    if (selectedUnitNames.has(name)) {
-      selectedUnitNames.delete(name);
-    } else {
-      selectedUnitNames.add(name);
-    }
-    selectedUnitNames = new Set(selectedUnitNames);
-  }
-
-  function toggleSelectAllUnits() {
-    if (bulkInProgress || selectablePageNames.length === 0) return;
-    selectedUnitNames = allPageSelected ? new Set() : new Set(selectablePageNames);
-  }
-
-  function executeBulkServiceAction(action: ServiceAction) {
-    if (bulkInProgress || actionInProgress || selectedActionableNames.length === 0) return;
-    // Snapshot the exact units shown in the confirmation so the dialog and the
-    // executed set can never drift apart.
-    const names = [...selectedActionableNames];
-    const confirmation = bulkActionConfirmation(action, names, userScope);
-    uiStore.confirm(
-      confirmation.title,
-      confirmation.message,
-      () => doExecuteBulkServiceAction(action, names),
-      confirmation.danger
-    );
-  }
-
-  function cancelBulkAction() {
-    if (!bulkInProgress || bulkCancelled) return;
-    bulkCancelled = true;
-  }
-
-  async function doExecuteBulkServiceAction(action: ServiceAction, names: string[]) {
-    if (bulkInProgress) return;
-    const count = names.length;
-    if (count === 0) return;
-    const succeeded: string[] = [];
-    const failed: Array<{ name: string; error: string }> = [];
-    bulkResult = null;
-    bulkCancelled = false;
-    bulkProgress = { action, done: 0, total: count };
-    bulkInProgress = true;
-    actionInProgress = 'bulk';
-    uiStore.addToast(`Executing ${action} on ${count} services…`, 'info');
-    try {
-      for (let i = 0; i < names.length; i++) {
-        if (bulkCancelled) break;
-        const name = names[i];
-        try {
-          await invoke('unit_action', { name, action, userMode: userScope });
-          succeeded.push(name);
-        } catch (e) {
-          failed.push({ name, error: String(e) });
-        }
-        bulkProgress = { action, done: i + 1, total: count };
-      }
-
-      const remaining = names.slice(succeeded.length + failed.length);
-      const retryNames = [...failed.map(entry => entry.name), ...remaining];
-      bulkResult = { action, succeeded, failed, remaining, cancelled: bulkCancelled };
-      const parts = [`${SERVICE_ACTION_LABELS[action]}: ${succeeded.length}/${count} succeeded`];
-      if (failed.length) parts.push(`${failed.length} failed`);
-      if (remaining.length) parts.push(`${remaining.length} not attempted`);
-      if (bulkCancelled) parts.push('cancelled — completed actions cannot be undone');
-      uiStore.addToast(parts.join(', '), retryNames.length === 0 ? 'success' : 'warning');
-
-      // load() clears selection; restore only what still needs a retry.
-      await load();
-      selectedUnitNames = new Set(retryNames);
-    } finally {
-      actionInProgress = null;
-      bulkInProgress = false;
-    }
-  }
 
   let isRefreshing = $state(false);
 
@@ -891,13 +792,11 @@
 
   $effect(() => {
     if (mainTab !== 'services') {
-      selectedUnitNames = new Set();
       highlightedUnit = null;
     }
     if (mainTab === 'services') {
       load();
     } else if (mainTab === 'autostart') {
-      selectedUnitNames = new Set();
       loadAutostart();
     } else if (mainTab === 'boot_analyzer') {
       loadBlame();
@@ -1089,62 +988,6 @@
   {/if}
 
   {#if mainTab === 'services'}
-    {#if selectedActionableNames.length > 0}
-      <BulkActionBar
-        selectedCount={selectedActionableNames.length}
-        itemLabel="services"
-        clearDisabled={bulkInProgress || uiStore.confirmDialog.isOpen}
-        onclear={() => { selectedUnitNames = new Set(); }}
-      >
-        <span class="badge badge-info" title="Selection is limited to services on the current page">Current page only</span>
-        {#if bulkInProgress}
-          <span class="badge badge-warning" role="status" aria-live="polite">
-            {bulkProgress.action}: {bulkProgress.done}/{bulkProgress.total}
-          </span>
-          <Button
-            variant="outline"
-            size="xs"
-            class="btn-bulk-action btn-bulk-outline"
-            onclick={cancelBulkAction}
-            disabled={bulkCancelled}
-            title="Stop scheduling further units; completed actions cannot be undone"
-          >
-            {bulkCancelled ? 'Cancelling…' : 'Cancel'}
-          </Button>
-        {:else}
-          <Button variant="outline" size="xs" class="btn-bulk-action btn-bulk-outline" onclick={() => executeBulkServiceAction('start')} disabled={!!actionInProgress} title="Start selected services"><Play size={12} /> Start</Button>
-          <Button class="btn-bulk-action btn-bulk-danger" size="xs" onclick={() => executeBulkServiceAction('stop')} disabled={!!actionInProgress} title="Stop selected services"><Square size={12} /> Stop</Button>
-          <Button variant="outline" size="xs" class={"btn-bulk-action " + (userScope ? 'btn-bulk-outline' : 'btn-bulk-danger')} onclick={() => executeBulkServiceAction('restart')} disabled={!!actionInProgress} title="Restart selected services"><RotateCcw size={12} /> Restart</Button>
-          <Button variant="outline" size="xs" class="btn-bulk-action btn-bulk-outline" onclick={() => executeBulkServiceAction('enable')} disabled={!!actionInProgress} title="Enable selected services at boot"><ShieldCheck size={12} /> Enable</Button>
-          <Button variant="outline" size="xs" class="btn-bulk-action btn-bulk-outline" onclick={() => executeBulkServiceAction('disable')} disabled={!!actionInProgress} title="Disable selected services at boot"><ShieldBan size={12} /> Disable</Button>
-          <Button class="btn-bulk-action btn-bulk-danger" size="xs" onclick={() => executeBulkServiceAction('mask')} disabled={!!actionInProgress} title="Mask selected services"><Lock size={12} /> Mask</Button>
-          <Button variant="outline" size="xs" class="btn-bulk-action btn-bulk-outline" onclick={() => executeBulkServiceAction('unmask')} disabled={!!actionInProgress} title="Unmask selected services"><Unlock size={12} /> Unmask</Button>
-        {/if}
-      </BulkActionBar>
-    {/if}
-
-    {#if bulkResult}
-      <div class="bulk-result" role="status" aria-live="polite">
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <span class="badge {(bulkResult.failed.length === 0 && bulkResult.remaining.length === 0) ? 'badge-success' : 'badge-warning'}">
-            {SERVICE_ACTION_LABELS[bulkResult.action]}: {bulkResult.succeeded.length} succeeded · {bulkResult.failed.length} failed{bulkResult.remaining.length ? ` · ${bulkResult.remaining.length} not attempted` : ''}{bulkResult.cancelled ? ' · cancelled' : ''}
-          </span>
-          <Button variant="ghost" size="xs" onclick={() => bulkResult = null} title="Dismiss bulk action result">Dismiss</Button>
-        </div>
-        <div class="bulk-result-lists">
-          {#if bulkResult.succeeded.length}
-            <div><span class="badge badge-success">Succeeded</span> <span class="bulk-result-names">{bulkResult.succeeded.join(', ')}</span></div>
-          {/if}
-          {#if bulkResult.failed.length}
-            <div><span class="badge badge-error">Failed</span> <span class="bulk-result-names">{bulkResult.failed.map(entry => `${entry.name} (${entry.error})`).join(', ')}</span></div>
-          {/if}
-          {#if bulkResult.remaining.length}
-            <div><span class="badge badge-muted">Not attempted</span> <span class="bulk-result-names">{bulkResult.remaining.join(', ')}</span></div>
-          {/if}
-        </div>
-      </div>
-    {/if}
-
     <!-- Side panel: Logs, Editor, or Dependencies -->
     <ServiceDrawer
       bind:open={panelOpen}
@@ -1197,17 +1040,6 @@
         <Table tableAction={tableFeatures} actionParams={{ sortable: false }}>
           <thead>
             <tr>
-              <th style="width: 40px; text-align: center;">
-                <input
-                  type="checkbox"
-                  class="form-checkbox"
-                  aria-label="Select all selectable services on this page"
-                  checked={allPageSelected}
-                  disabled={selectablePageNames.length === 0 || bulkInProgress}
-                  onclick={toggleSelectAllUnits}
-                  title={selectablePageNames.length === 0 ? 'All services on this page are protected' : 'Selects only services on this page that are not protected'}
-                />
-              </th>
               <th aria-sort={ariaSort('name', serviceSortKey, serviceSortAsc)}>
                 <button type="button" class="th-sort-btn" onclick={() => sortServices('name')}>
                   Service {sortIndicator('name', serviceSortKey, serviceSortAsc)}
@@ -1228,18 +1060,7 @@
           </thead>
           <tbody>
             {#each paginatedUnits as unit (unit.name)}
-              <tr class:selected-unit={highlightedUnit === unit.name || selectedUnit?.name === unit.name || selectedUnitNames.has(unit.name)} oncontextmenu={(e) => handleServiceContextMenu(e, unit)}>
-                <td style="text-align: center;" onclick={(e) => e.stopPropagation()}>
-                  <input
-                    type="checkbox"
-                    class="form-checkbox"
-                    aria-label="Select {unit.name}"
-                    checked={selectedUnitNames.has(unit.name)}
-                    disabled={unit.is_protected || bulkInProgress}
-                    onchange={() => toggleUnitSelection(unit.name)}
-                    title={unit.is_protected ? 'Protected system service: cannot be selected for bulk actions' : ''}
-                  />
-                </td>
+              <tr class:selected-unit={highlightedUnit === unit.name || selectedUnit?.name === unit.name} oncontextmenu={(e) => handleServiceContextMenu(e, unit)}>
                 <td style="min-width:240px">
                   <div style="display:flex; align-items:center; gap:6px;">
                     <span style="font-weight:600;color:var(--color-text-primary);font-family:var(--font-mono);font-size:12px">{unit.name}</span>
@@ -2119,35 +1940,5 @@
     font: inherit;
   }
 
-  /* ── Bulk selection feedback ─────────────────────────────────────────────── */
-  :global(.floating-bulk-bar) {
-    flex-wrap: wrap;
-    justify-content: center;
-    border-radius: 16px;
-  }
-  .bulk-result {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 10px 14px;
-    margin-bottom: 12px;
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    background: var(--color-bg-card);
-    flex-shrink: 0;
-  }
-  .bulk-result-lists {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    max-height: 120px;
-    overflow: auto;
-    font-size: 11px;
-  }
-  .bulk-result-names {
-    font-family: var(--font-mono);
-    color: var(--color-text-secondary);
-    word-break: break-word;
-  }
 
 </style>

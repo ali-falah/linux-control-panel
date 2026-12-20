@@ -129,9 +129,9 @@
       label: 'Web & App Services',
       icon: Server,
       items: [
+        { id: 'service-manager',  label: 'Service Manager',  icon: Settings2, desc: 'Systemd units & daemons' },
         { id: 'nginx-manager',    label: 'Nginx Manager',    icon: Server, desc: 'Web server & reverse proxy' },
         { id: 'pm2-manager',      label: 'PM2 Manager',      icon: Layers, desc: 'Node.js apps, clusters & logs' },
-        { id: 'service-manager',  label: 'Service Manager',  icon: Settings2, desc: 'Systemd units & daemons' },
       ],
     },
     {
