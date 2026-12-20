@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { Package, History, LayoutGrid, Layers, Settings2, Globe } from '@lucide/svelte';
   import { Users, Shield, Cpu, ShieldCheck, Clock, FileText, Server } from '@lucide/svelte';
   import { ChevronLeft, ChevronRight, Database, Terminal, ChevronDown } from '@lucide/svelte';
@@ -70,38 +70,185 @@
     }
   });
 
+  type Point = { x: number; y: number };
+
+  const OPEN_DELAY_MS = 80;
+  const CLOSE_DELAY_MS = 300;
+  const TRIGGER_PADDING_PX = 8;
+  const PANEL_PADDING_PX = 16;
+
   let hoveredGroup = $state<string | null>(null);
-  let hoverTimeout: any = null;
+  let pinnedGroup = $state<string | null>(null);
+  let openTimer: ReturnType<typeof setTimeout> | null = null;
+  let closeTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingGroup: string | null = null;
+  let triangleAnchor: Point | null = null;
+  const groupWrappers = new Map<string, HTMLElement>();
 
-  function handleGroupMouseEnter(groupLabel: string) {
-    if (!uiStore.sidebarCollapsed) return;
-    if (hoverTimeout) {
-      clearTimeout(hoverTimeout);
-      hoverTimeout = null;
+  function clearOpenTimer() {
+    if (openTimer) {
+      clearTimeout(openTimer);
+      openTimer = null;
     }
-    if (hoveredGroup === groupLabel) return;
-    hoveredGroup = groupLabel;
+    pendingGroup = null;
   }
 
-  function handleGroupMouseLeave() {
-    if (!uiStore.sidebarCollapsed) return;
-    if (hoverTimeout) clearTimeout(hoverTimeout);
-    hoverTimeout = setTimeout(() => {
+  function clearCloseTimer() {
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+  }
+
+  function closeFlyout() {
+    clearOpenTimer();
+    clearCloseTimer();
+    hoveredGroup = null;
+    pinnedGroup = null;
+    triangleAnchor = null;
+  }
+
+  function pointInPaddedRect(point: Point, rect: DOMRect, padding: number): boolean {
+    return (
+      point.x >= rect.left - padding &&
+      point.x <= rect.right + padding &&
+      point.y >= rect.top - padding &&
+      point.y <= rect.bottom + padding
+    );
+  }
+
+  function pointInTriangle(point: Point, a: Point, b: Point, c: Point): boolean {
+    const sign = (p1: Point, p2: Point, p3: Point) =>
+      (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+    const d1 = sign(point, a, b);
+    const d2 = sign(point, b, c);
+    const d3 = sign(point, c, a);
+    const hasNegative = d1 < 0 || d2 < 0 || d3 < 0;
+    const hasPositive = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(hasNegative && hasPositive);
+  }
+
+  function isPointInSafeRegion(point: Point): boolean {
+    const groupLabel = hoveredGroup;
+    if (!groupLabel) return false;
+    const wrapper = groupWrappers.get(groupLabel);
+    if (!wrapper) return false;
+
+    if (pointInPaddedRect(point, wrapper.getBoundingClientRect(), TRIGGER_PADDING_PX)) {
+      return true;
+    }
+
+    const panel = wrapper.querySelector<HTMLElement>('.flyout-menu-panel');
+    if (!panel) return false;
+    const panelRect = panel.getBoundingClientRect();
+    if (pointInPaddedRect(point, panelRect, PANEL_PADDING_PX)) return true;
+
+    if (triangleAnchor) {
+      const topLeft = { x: panelRect.left - PANEL_PADDING_PX, y: panelRect.top - PANEL_PADDING_PX };
+      const bottomLeft = { x: panelRect.left - PANEL_PADDING_PX, y: panelRect.bottom + PANEL_PADDING_PX };
+      if (pointInTriangle(point, triangleAnchor, topLeft, bottomLeft)) return true;
+    }
+    return false;
+  }
+
+  function scheduleClose() {
+    if (!uiStore.sidebarCollapsed || pinnedGroup || !hoveredGroup) return;
+    if (closeTimer) return;
+    closeTimer = setTimeout(() => {
+      closeTimer = null;
+      if (pinnedGroup || !hoveredGroup) return;
       hoveredGroup = null;
-      hoverTimeout = null;
-    }, 180);
+      triangleAnchor = null;
+    }, CLOSE_DELAY_MS);
   }
 
-  function handleFlyoutMouseEnter() {
-    if (hoverTimeout) {
-      clearTimeout(hoverTimeout);
-      hoverTimeout = null;
+  function scheduleOpen(groupLabel: string) {
+    if (!uiStore.sidebarCollapsed || pinnedGroup) return;
+    if (hoveredGroup === groupLabel) {
+      clearCloseTimer();
+      return;
+    }
+    clearCloseTimer();
+    clearOpenTimer();
+    pendingGroup = groupLabel;
+    openTimer = setTimeout(() => {
+      openTimer = null;
+      pendingGroup = null;
+      if (pinnedGroup || !uiStore.sidebarCollapsed) return;
+      clearCloseTimer();
+      hoveredGroup = groupLabel;
+    }, OPEN_DELAY_MS);
+  }
+
+  function handleGroupPointerEnter(groupLabel: string, event: PointerEvent) {
+    if (!uiStore.sidebarCollapsed) return;
+    groupWrappers.set(groupLabel, event.currentTarget as HTMLElement);
+    triangleAnchor = { x: event.clientX, y: event.clientY };
+    scheduleOpen(groupLabel);
+  }
+
+  function handleGroupPointerMove(groupLabel: string, event: PointerEvent) {
+    if (!uiStore.sidebarCollapsed || hoveredGroup !== groupLabel) return;
+    triangleAnchor = { x: event.clientX, y: event.clientY };
+  }
+
+  function handleGroupPointerLeave(groupLabel: string) {
+    if (pendingGroup === groupLabel) clearOpenTimer();
+    scheduleClose();
+  }
+
+  function handleFlyoutPointerEnter() {
+    clearCloseTimer();
+  }
+
+  function handleFlyoutPointerLeave() {
+    scheduleClose();
+  }
+
+  function handleCategoryClick(groupLabel: string, event: MouseEvent) {
+    const wrapper = (event.currentTarget as HTMLElement).closest<HTMLElement>('.collapsed-cat-wrapper');
+    if (wrapper) groupWrappers.set(groupLabel, wrapper);
+    clearOpenTimer();
+    clearCloseTimer();
+    if (pinnedGroup === groupLabel) {
+      closeFlyout();
+      return;
+    }
+    pinnedGroup = groupLabel;
+    hoveredGroup = groupLabel;
+    triangleAnchor = { x: event.clientX, y: event.clientY };
+  }
+
+  function handleWindowPointerMove(event: PointerEvent) {
+    if (!uiStore.sidebarCollapsed || !hoveredGroup || pinnedGroup) return;
+    if (isPointInSafeRegion({ x: event.clientX, y: event.clientY })) {
+      clearCloseTimer();
+    } else {
+      scheduleClose();
     }
   }
 
-  function handleFlyoutMouseLeave() {
-    handleGroupMouseLeave();
+  function handleWindowPointerDown(event: PointerEvent) {
+    if (!hoveredGroup && !pinnedGroup) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest('.collapsed-cat-wrapper')) return;
+    closeFlyout();
   }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && (hoveredGroup || pinnedGroup)) {
+      closeFlyout();
+    }
+  }
+
+  $effect(() => {
+    if (!uiStore.sidebarCollapsed) closeFlyout();
+  });
+
+  onDestroy(() => {
+    clearOpenTimer();
+    clearCloseTimer();
+  });
 
   const groups: {
     label: string;
@@ -184,6 +331,12 @@
   }
 </script>
 
+<svelte:window
+  onpointermove={handleWindowPointerMove}
+  onpointerdown={handleWindowPointerDown}
+  onkeydown={handleWindowKeydown}
+/>
+
 <aside
   class="sidebar"
   class:collapsed={uiStore.sidebarCollapsed}
@@ -231,16 +384,17 @@
           <div
             class="collapsed-cat-wrapper"
             role="presentation"
-            onmouseenter={() => handleGroupMouseEnter(group.label)}
-            onmouseleave={handleGroupMouseLeave}
+            onpointerenter={(event) => handleGroupPointerEnter(group.label, event)}
+            onpointermove={(event) => handleGroupPointerMove(group.label, event)}
+            onpointerleave={() => handleGroupPointerLeave(group.label)}
           >
             <button
               class="collapsed-cat-btn"
               class:active={isGroupActive}
-              onclick={() => {
-                uiStore.setActiveTab(group.items[0].id);
-              }}
+              onclick={(event) => handleCategoryClick(group.label, event)}
               aria-label={group.label}
+              aria-haspopup="menu"
+              aria-expanded={hoveredGroup === group.label}
             >
               <span class="collapsed-cat-icon" class:active={isGroupActive}>
                 <group.icon size={18} />
@@ -251,8 +405,8 @@
             {#if hoveredGroup === group.label}
               <div
                 class="flyout-menu-panel"
-                onmouseenter={handleFlyoutMouseEnter}
-                onmouseleave={handleFlyoutMouseLeave}
+                onpointerenter={handleFlyoutPointerEnter}
+                onpointerleave={handleFlyoutPointerLeave}
                 role="menu"
                 tabindex="-1"
               >
@@ -268,7 +422,7 @@
                       class:active={isItemActive}
                       onclick={() => {
                         uiStore.setActiveTab(item.id);
-                        hoveredGroup = null;
+                        closeFlyout();
                       }}
                       role="menuitem"
                     >
