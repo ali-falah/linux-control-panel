@@ -74,15 +74,16 @@ async fn get_auth_events_inner(
     // Fall back to the traditional auth log files through the helper's one
     // fixed-log read action: it keeps the secure/auth.log precedence, the
     // 20000-line limit and the sentinel when neither file can be read.
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the authentication log could not be read."
-            .to_string()
-    })?;
     let args = vec![
         String::from(READ_AUDIT_LOG_ACTION),
         String::from(AUDIT_LOG_AUTH_SELECTOR),
     ];
-    let output = privileged::run_privileged_output(helper, &args, &privileged::RootAuth::Polkit).await;
+    let output = privileged::run_named_helper(
+        &args,
+        b"",
+        Some("The administrator helper is not installed; the authentication log could not be read."),
+    )
+    .await;
 
     match output {
         Ok(o) if o.status.success() => {
@@ -548,16 +549,16 @@ async fn get_command_audit_logs_inner(
     } else {
         // Fall back to the flat audit log through the same named action; the
         // selector fixes the path and the helper applies the 20000-line tail.
-        let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-            "The administrator helper is not installed; the audit log could not be read."
-                .to_string()
-        })?;
         let args = vec![
             String::from(READ_AUDIT_LOG_ACTION),
             String::from(AUDIT_LOG_AUDIT_SELECTOR),
         ];
-        let output =
-            privileged::run_privileged_output(helper, &args, &privileged::RootAuth::Polkit).await;
+        let output = privileged::run_named_helper(
+            &args,
+            b"",
+            Some("The administrator helper is not installed; the audit log could not be read."),
+        )
+        .await;
 
         match output {
             Ok(o) if o.status.success() && !o.stdout.is_empty() => {

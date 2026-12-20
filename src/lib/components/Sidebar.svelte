@@ -4,7 +4,7 @@
   import { Users, Shield, Cpu, ShieldCheck, Clock, FileText, Server } from '@lucide/svelte';
   import { ChevronLeft, ChevronRight, Database, Terminal, ChevronDown } from '@lucide/svelte';
   import { Wifi, Activity, Search, LayoutDashboard, KeyRound, Network } from '@lucide/svelte';
-  import { Sun, Moon, Settings } from '@lucide/svelte';
+  import { Sun, Moon, Settings, type LucideIcon } from '@lucide/svelte';
   import { uiStore, type TabId } from '../stores/ui.svelte.ts';
   import { isAdvancedOnly } from '../utils/tabInfo.ts';
   import { invoke } from '@tauri-apps/api/core';
@@ -205,7 +205,7 @@
     scheduleClose();
   }
 
-  function handleCategoryClick(groupLabel: string, event: MouseEvent) {
+  function handleCategoryClick(groupLabel: string, firstItemId: TabId, event: MouseEvent) {
     const wrapper = (event.currentTarget as HTMLElement).closest<HTMLElement>('.collapsed-cat-wrapper');
     if (wrapper) groupWrappers.set(groupLabel, wrapper);
     clearOpenTimer();
@@ -217,6 +217,7 @@
     pinnedGroup = groupLabel;
     hoveredGroup = groupLabel;
     triangleAnchor = { x: event.clientX, y: event.clientY };
+    uiStore.setActiveTab(firstItemId);
   }
 
   function handleWindowPointerMove(event: PointerEvent) {
@@ -252,8 +253,8 @@
 
   const groups: {
     label: string;
-    icon: any;
-    items: { id: TabId; label: string; icon: any; desc?: string }[];
+    icon: LucideIcon;
+    items: { id: TabId; label: string; icon: LucideIcon; desc?: string }[];
   }[] = [
     {
       label: 'Overview & Metrics',
@@ -391,7 +392,7 @@
             <button
               class="collapsed-cat-btn"
               class:active={isGroupActive}
-              onclick={(event) => handleCategoryClick(group.label, event)}
+              onclick={(event) => handleCategoryClick(group.label, group.items[0].id, event)}
               aria-label={group.label}
               aria-haspopup="menu"
               aria-expanded={hoveredGroup === group.label}

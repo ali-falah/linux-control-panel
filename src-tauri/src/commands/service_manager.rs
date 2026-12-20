@@ -10,19 +10,10 @@ pub(crate) async fn run_service_named_action(
     params: &[String],
     input: &str,
 ) -> Result<(), String> {
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the action was not executed.".to_string()
-    })?;
     let mut args = Vec::with_capacity(params.len() + 1);
     args.push(action.to_string());
     args.extend_from_slice(params);
-    let output = crate::utils::privilege::run_privileged_with_stdin(
-        helper,
-        &args,
-        &crate::utils::privilege::RootAuth::Polkit,
-        input,
-    )
-    .await?;
+    let output = crate::utils::privilege::run_named_helper(&args, input.as_bytes(), None).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         if stderr.contains(&format!("the program '{action}' was not found")) {

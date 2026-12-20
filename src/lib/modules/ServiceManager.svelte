@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import type { LucideIcon } from '@lucide/svelte';
   import SearchBar from '../components/ui/SearchBar.svelte';
   import FilterChips from '../components/ui/FilterChips.svelte';
   import { tableFeatures } from '../actions/tableFeatures';
@@ -143,7 +144,7 @@
 
   function serviceContextItems(unit: ServiceUnit): Array<{
     label: string;
-    icon?: any;
+    icon?: LucideIcon;
     action?: () => void;
     danger?: boolean;
     disabled?: boolean;

@@ -4,7 +4,8 @@
     ShieldAlert, FileText, Terminal, Sliders, Lock, Cpu, User, FolderLock, 
     Settings, Sparkles, Sun, Moon, ArrowRight, Zap, RefreshCw, Clock, History,
     CheckCircle2, AlertTriangle, Play, Flame, CornerDownLeft, Trash2, Key, Database,
-    SlidersHorizontal, Compass, Timer, FileCode, Save
+    SlidersHorizontal, Compass, Timer, FileCode, Save,
+    type LucideIcon
   } from '@lucide/svelte';
   import { uiStore, type TabId } from '../stores/ui.svelte.ts';
   import { dnfStore } from '../stores/dnfStore.svelte.ts';
@@ -17,7 +18,7 @@
     description: string;
     category: 'Pages' | 'Tabs' | 'Actions' | 'Tools';
     breadcrumb?: string;
-    icon: any;
+    icon: LucideIcon;
     keywords: string;
     tabId?: TabId;
     subTab?: string;

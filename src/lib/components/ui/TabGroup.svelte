@@ -1,9 +1,11 @@
 <script lang="ts">
+  import type { LucideIcon } from '@lucide/svelte';
+
   interface TabOption {
     id: string;
     label: string;
     count?: number;
-    icon?: any;
+    icon?: LucideIcon;
   }
 
   interface Props {

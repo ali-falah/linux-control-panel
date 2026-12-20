@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { errorText } from '../utils/errors.ts';
 
 export interface StatusEntry {
   command: string;
@@ -22,10 +23,6 @@ interface BackendAdminModeState {
   on: boolean;
   expires_at: number | null;
   error: string | null;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**

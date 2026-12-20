@@ -24,6 +24,7 @@
     ChevronRight, ChevronDown, Lock, Clock, ArchiveRestore, Save, BarChart2, 
     TerminalSquare, Filter, Search, Sparkles, Bot, Zap, TrendingUp, Radio, HardDrive, Compass, Layers, PieChart, ArrowUpRight, WrapText
   } from '@lucide/svelte';
+  import type { LucideIcon } from '@lucide/svelte';
   import { uiStore } from '../stores/ui.svelte.ts';
   import { statusStore } from '../stores/status.svelte.ts';
   import { aiStore } from '../stores/aiStore.svelte.ts';
@@ -243,7 +244,7 @@
     action: 'start' | 'stop' | 'restart' | 'reload';
     label: string;
     danger: boolean;
-    icon: any;
+    icon: LucideIcon;
   }> = [
     { action: 'start', label: 'Start', danger: false, icon: Play },
     { action: 'stop', label: 'Stop', danger: true, icon: Square },
@@ -1475,7 +1476,7 @@
   // ─── Context Menus ────────────────────────────────────────────────────────
   interface NginxContextItem {
     label: string;
-    icon?: any;
+    icon?: LucideIcon;
     action?: () => void;
     danger?: boolean;
     disabled?: boolean;
@@ -1922,7 +1923,7 @@
   }
 
   // Five destinations; the seventh tab set collapses into scope switches.
-  const navTabs: { id: string; label: string; icon: any }[] = [
+  const navTabs: { id: string; label: string; icon: LucideIcon }[] = [
     { id: 'overview', label: 'Overview', icon: Activity },
     { id: 'sites', label: 'Sites', icon: Globe },
     { id: 'files', label: 'Files', icon: FolderOpen },
@@ -1930,12 +1931,12 @@
     { id: 'ssl', label: 'Certificates', icon: Lock },
   ];
 
-  const fileScopes: { id: string; label: string; icon: any }[] = [
+  const fileScopes: { id: string; label: string; icon: LucideIcon }[] = [
     { id: 'editor', label: 'Configuration', icon: FileCode },
     { id: 'www', label: 'Web root', icon: FolderOpen },
   ];
 
-  const logScopes: { id: string; label: string; icon: any }[] = [
+  const logScopes: { id: string; label: string; icon: LucideIcon }[] = [
     { id: 'logs', label: 'Stream', icon: FileText },
     { id: 'analytics', label: 'Analytics', icon: BarChart2 },
   ];

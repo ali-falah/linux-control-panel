@@ -118,23 +118,12 @@ fn runtime_threat_findings(
 /// Forward one closed security action to the installed helper. The helper
 /// re-validates the action's operands and owns the privileged execution.
 async fn run_security_named_action(action: &str, params: &[String]) -> Result<(), String> {
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the action was not executed.".to_string()
-    })?;
     let mut args = Vec::with_capacity(params.len() + 1);
     args.push(action.to_string());
     args.extend_from_slice(params);
-    let output = privileged::run_privileged_with_stdin(
-        helper,
-        &args,
-        &privileged::RootAuth::Polkit,
-        "",
-    )
-    .await?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(())
+    privileged::run_named_helper_checked(&args, "", None)
+        .await
+        .map(|_| ())
 }
 
 // ─── Data Structures ──────────────────────────────────────────────────────────

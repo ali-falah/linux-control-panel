@@ -1,5 +1,5 @@
 use crate::utils::privilege::{ensure_repo_file_path, ensure_safe_operand};
-use crate::utils::privilege::{run_privileged_with_stdin, RootAuth};
+use crate::utils::privilege::run_named_helper_checked;
 use crate::utils::root_policy::{
     classify_repo_origin, is_system_owned_repo_path, repo_id_is_protected,
     repo_override_option_valid, repo_section_ids, repo_section_removed_content,
@@ -906,17 +906,10 @@ fn is_apt_repo_path(path: &str) -> bool {
 /// The helper enforces path confinement and argument validation — the app
 /// never passes raw pkexec commands.
 async fn run_repo_named_action(action: &str, params: &[String]) -> Result<(), String> {
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the action was not executed.".to_string()
-    })?;
     let mut args = Vec::with_capacity(params.len() + 1);
     args.push(action.to_string());
     args.extend_from_slice(params);
-    let output = run_privileged_with_stdin(helper, &args, &RootAuth::Polkit, "").await?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(())
+    run_named_helper_checked(&args, "", None).await.map(|_| ())
 }
 
 /// Enable or disable a repository.

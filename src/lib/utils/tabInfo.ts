@@ -15,14 +15,15 @@ import {
   Globe,
   Settings2,
   Terminal,
-  Database
+  Database,
+  type LucideIcon
 } from '@lucide/svelte';
 
 /**
  * Breadcrumb labels for every module. Shared by PageHeader and the title bar so
  * the current page is named in exactly one place.
  */
-export const TAB_INFO: Record<string, { label: string; icon: any }> = {
+export const TAB_INFO: Record<string, { label: string; icon: LucideIcon }> = {
   'system-dashboard': { label: 'Dashboard', icon: LayoutDashboard },
   'system-monitor': { label: 'Monitoring', icon: Activity },
   'app-manager': { label: 'App Manager', icon: LayoutGrid },

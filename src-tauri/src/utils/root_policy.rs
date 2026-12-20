@@ -105,6 +105,51 @@ pub const MIGRATING_ROOT_PROGRAMS: &[&str] = &[
 #[cfg(test)]
 pub(crate) static FIXTURE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Guard for tests that read or rebuild the shared fixture tree. It holds the
+/// in-process mutex and, in a test-fixture build, the same cross-process flock
+/// the helper fixture tests use.
+#[cfg(test)]
+pub(crate) struct FixtureTestGuard {
+    _in_process: std::sync::MutexGuard<'static, ()>,
+    #[cfg(feature = "test-fixture")]
+    _lock_file: std::fs::File,
+}
+
+#[cfg(test)]
+pub(crate) fn lock_fixture_tests() -> FixtureTestGuard {
+    let in_process = FIXTURE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    #[cfg(feature = "test-fixture")]
+    let _lock_file = {
+        use std::os::unix::io::AsRawFd;
+        let file = std::fs::File::create("/tmp/lcp-admin-test-fixture.lock")
+            .expect("fixture lock file could not be created");
+        // SAFETY: `file` owns a valid descriptor for the duration of the call.
+        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        assert_eq!(result, 0, "the fixture lock could not be taken");
+        file
+    };
+    FixtureTestGuard {
+        _in_process: in_process,
+        #[cfg(feature = "test-fixture")]
+        _lock_file,
+    }
+}
+
+/// Ensure the fixture profile.d path is a real directory, clearing a symlink or
+/// stale entry another test may have left behind.
+#[cfg(all(test, feature = "test-fixture"))]
+pub(crate) fn ensure_profile_fixture_dir() {
+    let dir = std::path::Path::new(PROFILE_D_DIR);
+    if let Ok(metadata) = std::fs::symlink_metadata(dir) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            let _ = std::fs::remove_file(dir);
+        }
+    }
+    std::fs::create_dir_all(dir).expect("profile.d fixture directory could not be created");
+}
+
 // ─── The helper's own fixed constants (shared with the app) ──────────────────
 
 /// Where the PolicyKit rule is installed, by the bootstrap and by the
@@ -7491,14 +7536,12 @@ mod argument_policy_tests {
 
     #[test]
     fn write_profile_sh_takes_exactly_one_profile_d_sh_path() {
-        let _fixture_guard = super::FIXTURE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _fixture_guard = super::lock_fixture_tests();
         use super::ensure_arguments_for_program as check;
 
         // keep the fixture PROFILE_D_DIR real for the validator's path walk
         #[cfg(feature = "test-fixture")]
-        std::fs::create_dir_all(std::path::Path::new(super::PROFILE_D_DIR)).unwrap();
+        super::ensure_profile_fixture_dir();
 
         fn path_ok(path: &str) {
             let argv: Vec<String> =
@@ -7530,14 +7573,12 @@ mod argument_policy_tests {
     /// the backup through the revision-sibling shape rule.
     #[test]
     fn restore_profile_sh_takes_one_dest_and_one_backup_sibling() {
-        let _fixture_guard = super::FIXTURE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _fixture_guard = super::lock_fixture_tests();
         use super::{ensure_arguments_for_program as check, restore_profile_sh_backup_shape};
 
         // keep the fixture PROFILE_D_DIR real for the validator's path walk
         #[cfg(feature = "test-fixture")]
-        std::fs::create_dir_all(std::path::Path::new(super::PROFILE_D_DIR)).unwrap();
+        super::ensure_profile_fixture_dir();
 
         fn argv_ok(dest: &str, backup: &str) {
             let argv: Vec<String> = ["restore_profile_sh", dest, backup]
@@ -7603,7 +7644,7 @@ mod profile_sh_policy_tests {
     /// for the allowed shapes).
     #[cfg(feature = "test-fixture")]
     fn ensure_profile_dir() {
-        std::fs::create_dir_all(std::path::Path::new(PROFILE_D_DIR)).unwrap();
+        super::ensure_profile_fixture_dir();
     }
     #[cfg(not(feature = "test-fixture"))]
     fn ensure_profile_dir() {}
@@ -7617,9 +7658,7 @@ mod profile_sh_policy_tests {
 
     #[test]
     fn profile_paths_must_be_exact_profile_d_sh_names() {
-        let _fixture_guard = super::FIXTURE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _fixture_guard = super::lock_fixture_tests();
         ensure_profile_dir();
         // PROFILE_D_DIR is the /etc/profile.d in production and its fixture
         // twin in a test-fixture build of the helper — the tests keep both
@@ -9815,9 +9854,7 @@ mod system_info_validator_tests {
 
         #[cfg(feature = "test-fixture")]
         {
-            let _guard = super::FIXTURE_TEST_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _guard = super::lock_fixture_tests();
             let dev_dir = std::path::Path::new("/tmp/lcp-admin-test-fixture/dev");
             std::fs::create_dir_all(dev_dir).unwrap();
             let device = dev_dir.join("validator-sda");

@@ -494,22 +494,13 @@ pub async fn run_privileged_output(
     Ok(output)
 }
 
-/// Run a privileged program, write `input` to its stdin and capture the output.
+/// Run a privileged program, write `input` bytes to its stdin and capture the
+/// output.
 ///
-/// This is how data (a crontab, a configuration file) is handed over to a
-/// privileged program without ever passing it through a shell.
-pub async fn run_privileged_with_stdin(
-    program: &str,
-    args: &[String],
-    auth: &RootAuth,
-    input: &str,
-) -> Result<std::process::Output, String> {
-    run_privileged_with_stdin_bytes(program, args, auth, input.as_bytes()).await
-}
-
-/// The byte-exact twin of `run_privileged_with_stdin`: content that is not
-/// UTF-8 text (a web file install carrying an image or an archive) travels
-/// the same route with no re-encoding anywhere in between.
+/// This is how data (a crontab, a configuration file, a web file install
+/// carrying an image or an archive) is handed over to a privileged program
+/// without ever passing it through a shell and with no re-encoding anywhere in
+/// between.
 pub async fn run_privileged_with_stdin_bytes(
     program: &str,
     args: &[String],
@@ -552,6 +543,42 @@ pub async fn run_privileged_with_stdin_bytes(
     // app-side timer.
     let _ = refresh_admin_state();
     Ok(output)
+}
+
+/// Default error when a named helper action is attempted without the helper.
+pub const NAMED_HELPER_MISSING: &str =
+    "The administrator helper is not installed; the action was not executed.";
+
+/// Run one named `lcp-admin` action through the installed helper.
+///
+/// `args` is the complete helper argument vector (action name followed by its
+/// validated parameters). `missing_error` lets callers keep a more specific
+/// message when the helper is absent; `None` uses `NAMED_HELPER_MISSING`.
+pub async fn run_named_helper(
+    args: &[String],
+    input: &[u8],
+    missing_error: Option<&str>,
+) -> Result<std::process::Output, String> {
+    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
+        missing_error.unwrap_or(NAMED_HELPER_MISSING).to_string()
+    })?;
+    run_privileged_with_stdin_bytes(helper, args, &RootAuth::Polkit, input).await
+}
+
+/// Run one named helper action and return its stdout.
+///
+/// A non-zero exit maps to the helper's trimmed stderr, matching the error
+/// contract every command module used before.
+pub async fn run_named_helper_checked(
+    args: &[String],
+    input: &str,
+    missing_error: Option<&str>,
+) -> Result<String, String> {
+    let output = run_named_helper(args, input.as_bytes(), missing_error).await?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 /// Run one of the app's own fixed maintenance scripts with administrator
@@ -953,10 +980,12 @@ pub async fn write_file_as_root(path: &str, content: &str) -> Result<(), String>
     // off, and the old fixed-script channel stays unreachable.
     ensure_admin_mode("/usr/bin/lcp-admin", &args)?;
 
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the file was not written.".to_string()
-    })?;
-    let output = run_privileged_with_stdin(helper, &args, &RootAuth::Polkit, content).await?;
+    let output = run_named_helper(
+        &args,
+        content.as_bytes(),
+        Some("The administrator helper is not installed; the file was not written."),
+    )
+    .await?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr).to_string();
         let out = String::from_utf8_lossy(&output.stdout).to_string();

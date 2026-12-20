@@ -6,6 +6,7 @@
     Play, RotateCw, Ban, X, Check, Info, Shield, Clock,
     MoreVertical, Pencil, Fingerprint, HardDrive, Unlock
   } from '@lucide/svelte';
+  import type { LucideIcon } from '@lucide/svelte';
   import { invokeSafe } from '../utils/ipc';
   import { uiStore } from '../stores/ui.svelte.ts';
   import PageHeader from '../components/PageHeader.svelte';
@@ -107,7 +108,7 @@
 
   interface MenuItem {
     label: string;
-    icon?: any;
+    icon?: LucideIcon;
     action?: () => void | Promise<void>;
     danger?: boolean;
     disabled?: boolean;

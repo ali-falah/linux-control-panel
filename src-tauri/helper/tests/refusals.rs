@@ -186,7 +186,13 @@ fn valid_calls_still_work() {
 fn run_action_with_stdin(args: &[&str], input: &[u8]) -> std::io::Result<Run> {
     use std::io::Write;
     let mut child = Command::new(HELPER).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
-    child.stdin.take().unwrap().write_all(input)?;
+    let mut stdin = child.stdin.take().unwrap();
+    if let Err(error) = stdin.write_all(input) {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            return Err(error);
+        }
+    }
+    drop(stdin);
     child.wait_with_output().map(|out| Run {
         code: out.status.code().unwrap_or(101),
         stderr: String::from_utf8_lossy(&out.stderr).to_string(),

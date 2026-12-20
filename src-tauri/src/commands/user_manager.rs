@@ -3,44 +3,25 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use crate::utils::privilege::tokio::Command;
 
+const HELPER_INSTALL_HINT: &str =
+    "The administrator helper is not installed. Install it with the package (sudo dnf install linux-control-panel).";
+
 /// Forward one validated account/group/session action to the installed helper.
 /// The helper re-validates every operand and owns the privileged execution.
 async fn run_user_named_action(action: &str, params: &[String]) -> Result<(), String> {
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the action was not executed.".to_string()
-    })?;
     let mut args = Vec::with_capacity(params.len() + 1);
     args.push(action.to_string());
     args.extend_from_slice(params);
-    let output = privileged::run_privileged_with_stdin(
-        helper,
-        &args,
-        &privileged::RootAuth::Polkit,
-        "",
-    )
-    .await?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(())
+    privileged::run_named_helper_checked(&args, "", None)
+        .await
+        .map(|_| ())
 }
 
 async fn run_user_password_action(username: &str, password: &str) -> Result<(), String> {
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the action was not executed.".to_string()
-    })?;
     let args = vec![String::from("user_set_password"), username.to_string()];
-    let output = privileged::run_privileged_with_stdin(
-        helper,
-        &args,
-        &privileged::RootAuth::Polkit,
-        password,
-    )
-    .await?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(())
+    privileged::run_named_helper_checked(&args, password, None)
+        .await
+        .map(|_| ())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -394,17 +375,18 @@ pub async fn user_get_ssh_keys(username: String) -> Result<String, String> {
 
     // the key file of another user may only be read with root rights —
     // through the helper's validated own action, never a raw `cat`
-    let Some(helper) = crate::commands::admin::installed_helper_path() else {
-        return Err("The administrator helper is not installed. Install it with the package (sudo dnf install linux-control-panel).".to_string());
-    };
     let authorize_action = vec![String::from("read_user_ssh_keys"), username.clone()];
-    let output = crate::utils::privilege::run_privileged_output(
-        helper,
+    let output = match crate::utils::privilege::run_named_helper(
         &authorize_action,
-        &crate::utils::privilege::RootAuth::Polkit,
+        b"",
+        Some(HELPER_INSTALL_HINT),
     )
     .await
-    .map_err(|e| format!("Could not read the SSH keys of '{username}': {e}"))?;
+    {
+        Ok(output) => output,
+        Err(error) if error == HELPER_INSTALL_HINT => return Err(error),
+        Err(error) => return Err(format!("Could not read the SSH keys of '{username}': {error}")),
+    };
 
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -424,18 +406,18 @@ pub async fn user_save_ssh_keys(username: String, keys: String) -> Result<String
     // a user-writable /tmp (the old TOCTOU), no mv, and the ownership and
     // modes (0700 .ssh / 0600 authorized_keys, account-owned) are fixed by
     // the helper itself
-    let Some(helper) = crate::commands::admin::installed_helper_path() else {
-        return Err("The administrator helper is not installed. Install it with the package (sudo dnf install linux-control-panel).".to_string());
-    };
     let authorize_action = vec![String::from("write_user_ssh_keys"), username.clone()];
-    let output = crate::utils::privilege::run_privileged_with_stdin(
-        helper,
+    let output = match crate::utils::privilege::run_named_helper(
         &authorize_action,
-        &crate::utils::privilege::RootAuth::Polkit,
-        &keys,
+        keys.as_bytes(),
+        Some(HELPER_INSTALL_HINT),
     )
     .await
-    .map_err(|e| format!("Could not save the SSH keys of '{username}': {e}"))?;
+    {
+        Ok(output) => output,
+        Err(error) if error == HELPER_INSTALL_HINT => return Err(error),
+        Err(error) => return Err(format!("Could not save the SSH keys of '{username}': {error}")),
+    };
 
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());

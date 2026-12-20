@@ -8,7 +8,8 @@
     LayoutDashboard,
     Search,
     Settings2,
-    Terminal
+    Terminal,
+    type LucideIcon
   } from '@lucide/svelte';
   import { uiStore, type TabId } from '../stores/ui.svelte.ts';
   import { TAB_INFO } from '../utils/tabInfo.ts';
@@ -18,7 +19,7 @@
     label: string;
     tab?: TabId;
     subTab?: string;
-    icon?: any;
+    icon?: LucideIcon;
     action?: () => void;
     isCurrent?: boolean;
   }

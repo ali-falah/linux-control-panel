@@ -1,23 +1,16 @@
 use crate::utils::privilege::ensure_safe_operand;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use std::net::IpAddr;
-use crate::utils::privilege::{run_privileged_with_stdin, RootAuth};
+use crate::utils::privilege::{run_named_helper, run_named_helper_checked};
 
 /// Run one named NetworkManager helper action. The helper re-validates the
 /// verb, connection and property shape; writes never use the generic nmcli
 /// channel.
 async fn run_network_named_action(action: &str, params: &[String]) -> Result<(), String> {
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the action was not executed.".to_string()
-    })?;
     let mut args = Vec::with_capacity(params.len() + 1);
     args.push(action.to_string());
     args.extend_from_slice(params);
-    let output = run_privileged_with_stdin(helper, &args, &RootAuth::Polkit, "").await?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(())
+    run_named_helper_checked(&args, "", None).await.map(|_| ())
 }
 
 /// Same named-action channel, but with a secret supplied on stdin. The secret
@@ -27,13 +20,10 @@ async fn run_network_named_action_with_input(
     params: &[String],
     input: &str,
 ) -> Result<(), String> {
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the action was not executed.".to_string()
-    })?;
     let mut args = Vec::with_capacity(params.len() + 1);
     args.push(action.to_string());
     args.extend_from_slice(params);
-    let output = run_privileged_with_stdin(helper, &args, &RootAuth::Polkit, input).await?;
+    let output = run_named_helper(&args, input.as_bytes(), None).await?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
         if message.contains(&format!("the action '{action}'")) && message.contains("does not") {

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { statusStore } from '../stores/status.svelte.ts';
 import { uiStore } from '../stores/ui.svelte.ts';
+import { errorText } from './errors.ts';
 
 interface InvokeSafeOptions {
   showToastOnError?: boolean;
@@ -46,8 +47,8 @@ export async function invokeSafe<T>(
       statusStore.setLastCommand(command, 0, true);
     }
     return result;
-  } catch (error: any) {
-    const errorMessage = typeof error === 'string' ? error : error?.message || 'IPC Command Execution Failed';
+  } catch (error: unknown) {
+    const errorMessage = errorText(error) || 'IPC Command Execution Failed';
     
     if (!quiet) {
       statusStore.setLastCommand(command, 1, false);

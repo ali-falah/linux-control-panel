@@ -6,19 +6,10 @@ use crate::log_to_file;
 /// helper re-validates the repository and selects dnf or
 /// add-apt-repository authoritatively.
 async fn run_copr_named_action(action: &str, params: &[String]) -> Result<(), String> {
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the action was not executed.".to_string()
-    })?;
     let mut args = Vec::with_capacity(params.len() + 1);
     args.push(action.to_string());
     args.extend_from_slice(params);
-    let output = crate::utils::privilege::run_privileged_with_stdin(
-        helper,
-        &args,
-        &crate::utils::privilege::RootAuth::Polkit,
-        "",
-    )
-    .await?;
+    let output = crate::utils::privilege::run_named_helper(&args, b"", None).await?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
         if detail.is_empty() {

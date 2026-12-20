@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { uiStore } from './ui.svelte.ts';
 import { statusStore } from './status.svelte.ts';
 import { invokeSafe } from '../utils/ipc.ts';
+import { errorText } from '../utils/errors.ts';
 
 export interface DnfLockInfo {
   locked: boolean;
@@ -277,8 +278,8 @@ class DnfStore {
 
     try {
       await invoke('dnf_run_upgrade', { packages, expectedPackages, sudoPassword: sudoPassword ?? null });
-    } catch (e: any) {
-      const msg = typeof e === 'string' ? e : e?.message || String(e);
+    } catch (e: unknown) {
+      const msg = errorText(e);
 
       // The transaction changed between the preview and the apply (the
       // repository metadata was refreshed in between). Instead of aborting,
@@ -503,8 +504,8 @@ class DnfStore {
       const result = await invoke<DnfDryRunResult>('dnf_dry_run_upgrade', { packages });
       this.dryRunResult = result;
       statusStore.clearBusy();
-    } catch (e: any) {
-      const msg = typeof e === 'string' ? e : e?.message || String(e);
+    } catch (e: unknown) {
+      const msg = errorText(e);
       this.dryRunError = msg;
       statusStore.clearBusy();
       uiStore.addToast(`Dry-run calculation failed: ${msg}`, 'error');

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::process::Command as StdCommand;
 use crate::utils::privilege::tokio::Command;
 use crate::{log_to_file};
-use crate::utils::privilege::{run_privileged_with_stdin, RootAuth};
+use crate::utils::privilege::run_named_helper_checked;
 use crate::utils::root_policy::{
     firewall_port_value_valid, firewall_rich_rule_valid, firewall_service_name_valid,
     firewall_zone_name_valid, firewall_interface_name_valid, FirewallRichRule,
@@ -439,20 +439,13 @@ pub(crate) async fn run_firewall_named_action(
     params: &[String],
     confirmed: bool,
 ) -> Result<(), String> {
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the action was not executed.".to_string()
-    })?;
     let mut args = Vec::with_capacity(params.len() + 2);
     args.push(action.to_string());
     args.extend_from_slice(params);
     if confirmed {
         args.push("confirm".to_string());
     }
-    let output = run_privileged_with_stdin(helper, &args, &RootAuth::Polkit, "").await?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(())
+    run_named_helper_checked(&args, "", None).await.map(|_| ())
 }
 
 /// Contextualize a helper error for the caller. A `CONFIRMATION_REQUIRED:`

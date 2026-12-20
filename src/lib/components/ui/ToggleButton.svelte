@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { HTMLButtonAttributes } from 'svelte/elements';
+  import type { LucideIcon } from '@lucide/svelte';
 
   interface Props extends Omit<HTMLButtonAttributes, 'onclick'> {
     active?: boolean;
@@ -8,9 +9,9 @@
     inactiveLabel?: string;
     activeTitle?: string;
     inactiveTitle?: string;
-    activeIcon?: any;
-    inactiveIcon?: any;
-    icon?: any;
+    activeIcon?: LucideIcon;
+    inactiveIcon?: LucideIcon;
+    icon?: LucideIcon;
     size?: 'sm' | 'md';
     /** Leave `active` entirely to the parent (exclusive groups such as filter chips). */
     controlled?: boolean;

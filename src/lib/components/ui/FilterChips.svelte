@@ -1,4 +1,5 @@
 <script lang="ts" generics="T extends string">
+  import type { LucideIcon } from '@lucide/svelte';
   import ToggleButton from './ToggleButton.svelte';
 
   export interface FilterOption<T extends string = string> {
@@ -6,7 +7,7 @@
     label: string;
     /** Shown as a small pill after the label; omit for no counter. */
     count?: number;
-    icon?: any;
+    icon?: LucideIcon;
     title?: string;
   }
 

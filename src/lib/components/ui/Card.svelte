@@ -1,12 +1,12 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { HTMLAttributes } from 'svelte/elements';
-  import { ChevronDown, ChevronUp } from '@lucide/svelte';
+  import { ChevronDown, ChevronUp, type LucideIcon } from '@lucide/svelte';
 
   interface Props extends HTMLAttributes<HTMLDivElement> {
     raised?: boolean;
     title?: string;
-    icon?: any; // Lucide icon component type
+    icon?: LucideIcon;
     children?: Snippet;
     collapsible?: boolean;
     collapsed?: boolean;

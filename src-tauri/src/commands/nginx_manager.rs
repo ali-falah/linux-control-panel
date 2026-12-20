@@ -170,16 +170,12 @@ async fn run_nginx_helper_action(
     stdin: &str,
     what: &str,
 ) -> Result<String, String> {
-    use crate::utils::privilege::{run_privileged_with_stdin, RootAuth};
-
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        format!("The administrator helper is not installed; the action was not executed ({what}).")
-    })?;
-    let output = run_privileged_with_stdin(helper, args, &RootAuth::Polkit, stdin).await?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    let missing = format!(
+        "The administrator helper is not installed; the action was not executed ({what})."
+    );
+    crate::utils::privilege::run_named_helper_checked(args, stdin, Some(&missing))
+        .await
+        .map(|stdout| stdout.trim().to_string())
 }
 
 /// Admin activity that reports nothing beyond success/failure.
@@ -258,13 +254,13 @@ async fn nginx_www_fs_as_root(sub_command: &str, paths: &[&str]) -> Result<(), S
 /// `nginx_www_install <dest>` — one web file, its content on stdin
 /// (binary-exact), forced root:root 0644 on publication.
 async fn nginx_www_install_as_root(dest: &str, content: &[u8]) -> Result<(), String> {
-    use crate::utils::privilege::{run_privileged_with_stdin_bytes, RootAuth};
-
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the web file was not written.".to_string()
-    })?;
     let args = vec![String::from("nginx_www_install"), dest.to_string()];
-    let output = run_privileged_with_stdin_bytes(helper, &args, &RootAuth::Polkit, content).await?;
+    let output = crate::utils::privilege::run_named_helper(
+        &args,
+        content,
+        Some("The administrator helper is not installed; the web file was not written."),
+    )
+    .await?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }

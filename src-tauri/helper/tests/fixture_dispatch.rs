@@ -29,7 +29,6 @@ use root_policy::{
 };
 
 use std::process::Command;
-use std::sync::MutexGuard;
 
 const FIXTURE_ROOT: &str = "/tmp/lcp-admin-test-fixture";
 
@@ -56,7 +55,13 @@ fn run_with_stdin(args: &[&str], input: &[u8]) -> std::io::Result<Run> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
-    child.stdin.take().unwrap().write_all(input)?;
+    let mut stdin = child.stdin.take().unwrap();
+    if let Err(error) = stdin.write_all(input) {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            return Err(error);
+        }
+    }
+    drop(stdin);
     child.wait_with_output().map(|out| Run {
         code: out.status.code().unwrap_or(101),
         stdout: String::from_utf8_lossy(&out.stdout).to_string(),
@@ -127,18 +132,10 @@ fn build_fixture() {
 
 /// Take the fixture lock, wipe and rebuild the tree; hold the guard for the
 /// rest of the test.
-fn fixture() -> (MutexGuard<'static, ()>, std::fs::File) {
-    let in_process = root_policy::FIXTURE_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // Same shared directory as the other test binaries, so the same
-    // cross-process lock applies on top of the in-process one.
-    let lock_file = std::fs::File::create(format!("{FIXTURE_ROOT}.lock"))
-        .expect("fixture lock file could not be created");
-    rustix::fs::flock(&lock_file, rustix::fs::FlockOperation::LockExclusive)
-        .expect("the fixture lock could not be taken");
+fn fixture() -> root_policy::FixtureTestGuard {
+    let guard = root_policy::lock_fixture_tests();
     build_fixture();
-    (in_process, lock_file)
+    guard
 }
 
 /// Run the helper binary against the current fixture state.
@@ -378,6 +375,10 @@ fn write_profile_sh_refuses_a_symlinked_profile_directory() {
         !elsewhere.join("40-symlink.sh").exists(),
         "nothing may be written through the symlink"
     );
+
+    std::fs::remove_file(profile_dir).unwrap();
+    std::fs::create_dir_all(profile_dir).unwrap();
+    std::fs::set_permissions(profile_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 // ── read/write_user_ssh_keys ─────────────────────────────────────────────────
@@ -1822,7 +1823,13 @@ mod nginx_www_dispatch {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()?;
-        child.stdin.take().unwrap().write_all(input)?;
+        let mut stdin = child.stdin.take().unwrap();
+        if let Err(error) = stdin.write_all(input) {
+            if error.kind() != std::io::ErrorKind::BrokenPipe {
+                return Err(error);
+            }
+        }
+        drop(stdin);
         child.wait_with_output().map(|out| Run {
             code: out.status.code().unwrap_or(101),
             stdout: String::from_utf8_lossy(&out.stdout).to_string(),

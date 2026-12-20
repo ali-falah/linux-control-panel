@@ -1,4 +1,4 @@
-use crate::utils::privilege::{run_privileged_with_stdin, RootAuth};
+use crate::utils::privilege::run_named_helper;
 use crate::utils::root_policy::{validate_environment_content, ENVIRONMENT_PATH};
 use serde::{Deserialize, Serialize};
 
@@ -236,11 +236,13 @@ pub async fn write_env_file(lines: Vec<EnvLine>) -> Result<String, String> {
     // The general script channel is fail-closed by the privilege layer, so
     // this one fixed file has its own validated helper action. The helper
     // re-checks the content and keeps a revision backup.
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; /etc/environment was not written.".to_string()
-    })?;
     let args = vec![String::from("write_environment_file")];
-    let output = run_privileged_with_stdin(helper, &args, &RootAuth::Polkit, &content).await?;
+    let output = run_named_helper(
+        &args,
+        content.as_bytes(),
+        Some("The administrator helper is not installed; /etc/environment was not written."),
+    )
+    .await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if stderr.is_empty() {

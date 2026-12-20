@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use crate::utils::privilege::tokio::Command;
-use crate::utils::privilege::{run_privileged_with_stdin, RootAuth};
+use crate::utils::privilege::run_named_helper_checked;
 use crate::utils::root_policy::{
     restore_profile_sh_backup_shape, validate_profile_sh_content, validate_profile_sh_path,
     PROFILE_D_DIR,
@@ -496,17 +496,14 @@ async fn write_profile_d_as_root(name: &str, content: &str) -> Result<Option<Str
     let path = profile_d_target(name)?;
     validate_profile_sh_content(content)?;
 
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the profile file was not written."
-            .to_string()
-    })?;
     let args = vec![String::from("write_profile_sh"), path];
-
-    let output = run_privileged_with_stdin(helper, &args, &RootAuth::Polkit, content).await?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    helper_backup_path(&String::from_utf8_lossy(&output.stdout))
+    let stdout = run_named_helper_checked(
+        &args,
+        content,
+        Some("The administrator helper is not installed; the profile file was not written."),
+    )
+    .await?;
+    helper_backup_path(&stdout)
 }
 
 // ─── Commands ─────────────────────────────────────────────────────────────────
@@ -962,20 +959,18 @@ fn restore_root_pair_valid(original_path: &str, backup_path: &str) -> Result<(),
 /// needed here), and publishes atomically.
 async fn restore_root_profile_file(original_path: &str, backup_path: &str) -> Result<(), String> {
     restore_root_pair_valid(original_path, backup_path)?;
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the profile file was not restored."
-            .to_string()
-    })?;
     let args = vec![
         String::from("restore_profile_sh"),
         original_path.to_string(),
         backup_path.to_string(),
     ];
-    let output = run_privileged_with_stdin(helper, &args, &RootAuth::Polkit, "").await?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(())
+    run_named_helper_checked(
+        &args,
+        "",
+        Some("The administrator helper is not installed; the profile file was not restored."),
+    )
+    .await
+    .map(|_| ())
 }
 
 #[tauri::command]

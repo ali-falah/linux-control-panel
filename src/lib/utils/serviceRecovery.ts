@@ -1,3 +1,5 @@
+import { errorText } from './errors.ts';
+
 /** Stable marker the helper emits when a unit write failed, rollback ran,
  *  and systemd could not be reloaded afterwards. */
 export const RECOVERY_REQUIRED_PREFIX = 'RECOVERY_REQUIRED:';
@@ -12,7 +14,7 @@ export type RecoveryEvent =
 
 /** The recovery detail when (and only when) the helper marked the failure. */
 export function recoveryWarningFromError(error: unknown): string | null {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorText(error);
   return message.startsWith(RECOVERY_REQUIRED_PREFIX) ? message : null;
 }
 

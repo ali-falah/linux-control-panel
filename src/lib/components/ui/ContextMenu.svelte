@@ -1,11 +1,12 @@
 <script lang="ts">
+  import type { LucideIcon } from '@lucide/svelte';
   import { portal } from '../../actions/portal.ts';
   import type { Snippet } from 'svelte';
   import { nextMenuIndex } from '../../utils/menuNavigation';
 
   export interface ContextMenuItem {
     label: string;
-    icon?: any;
+    icon?: LucideIcon;
     action?: () => void;
     danger?: boolean;
     disabled?: boolean;
@@ -38,7 +39,7 @@
     subtitle?: string;
     badge?: { text: string; variant?: 'success' | 'info' | 'warning' | 'error' | 'muted'; color?: string };
     badges?: Array<{ text: string; variant?: 'success' | 'info' | 'warning' | 'error' | 'muted'; color?: string }>;
-    icon?: any;
+    icon?: LucideIcon;
     items?: ContextMenuItem[];
     minWidth?: string;
     maxWidth?: string;

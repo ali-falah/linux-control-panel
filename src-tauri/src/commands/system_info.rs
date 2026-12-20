@@ -10,23 +10,10 @@ const MAX_TELEMETRY_SAMPLES: usize = 60;
 /// Run one named System Info helper action. The helper is authoritative and
 /// returns its stdout for the read-only SMART action.
 async fn run_system_named_action(action: &str, params: &[String]) -> Result<String, String> {
-    let helper = crate::commands::admin::installed_helper_path().ok_or_else(|| {
-        "The administrator helper is not installed; the action was not executed.".to_string()
-    })?;
     let mut args = Vec::with_capacity(params.len() + 1);
     args.push(action.to_string());
     args.extend_from_slice(params);
-    let output = crate::utils::privilege::run_privileged_with_stdin(
-        helper,
-        &args,
-        &crate::utils::privilege::RootAuth::Polkit,
-        "",
-    )
-    .await?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    crate::utils::privilege::run_named_helper_checked(&args, "", None).await
 }
 
 

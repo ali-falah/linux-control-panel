@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { uiStore } from './ui.svelte.ts';
 import { redactSensitiveData } from '../utils/aiRedaction';
+import { errorText } from '../utils/errors.ts';
 
 export interface SecurityFindingInput {
   id: string;
@@ -473,8 +474,8 @@ export class AiStore {
         settings: this.getSettingsPayload(),
       });
       this.findingResult = res;
-    } catch (e: any) {
-      const msg = typeof e === 'string' ? e : e?.message || String(e);
+    } catch (e: unknown) {
+      const msg = errorText(e);
       this.analysisError = msg;
       uiStore.addToast(`AI Advisor Error: ${msg}`, 'error');
     } finally {
@@ -502,8 +503,8 @@ export class AiStore {
         settings: this.getSettingsPayload(),
       });
       this.logResult = res;
-    } catch (e: any) {
-      const msg = typeof e === 'string' ? e : e?.message || String(e);
+    } catch (e: unknown) {
+      const msg = errorText(e);
       this.analysisError = msg;
       uiStore.addToast(`AI Log Diagnosis Error: ${msg}`, 'error');
     } finally {
@@ -525,8 +526,8 @@ export class AiStore {
         settings: this.getSettingsPayload(),
       });
       this.dnfResult = res;
-    } catch (e: any) {
-      const msg = typeof e === 'string' ? e : e?.message || String(e);
+    } catch (e: unknown) {
+      const msg = errorText(e);
       this.analysisError = msg;
       uiStore.addToast(`AI DNF Analysis Error: ${msg}`, 'error');
     } finally {
@@ -548,8 +549,8 @@ export class AiStore {
         settings: this.getSettingsPayload(),
       });
       this.nginxResult = res;
-    } catch (e: any) {
-      const msg = typeof e === 'string' ? e : e?.message || String(e);
+    } catch (e: unknown) {
+      const msg = errorText(e);
       this.analysisError = msg;
       uiStore.addToast(`AI NGINX Generation Error: ${msg}`, 'error');
     } finally {
@@ -571,8 +572,8 @@ export class AiStore {
         settings: this.getSettingsPayload(),
       });
       this.firewallResult = res;
-    } catch (e: any) {
-      const msg = typeof e === 'string' ? e : e?.message || String(e);
+    } catch (e: unknown) {
+      const msg = errorText(e);
       this.analysisError = msg;
       uiStore.addToast(`AI Firewall Rule Generation Error: ${msg}`, 'error');
     } finally {

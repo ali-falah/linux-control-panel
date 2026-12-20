@@ -50,6 +50,14 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
+# ─── Test Files ──────────────────────────────────────────────────────
+*.test.*
+*.spec.*
+tests/
+__test__/
+__tests__/
+vitest-setup.ts
+
 # ─── OS Artifacts ────────────────────────────────────────────────────
 .DS_Store
 .DS_Store?

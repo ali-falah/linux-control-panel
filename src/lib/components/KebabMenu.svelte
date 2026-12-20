@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { MoreVertical } from '@lucide/svelte';
+  import { MoreVertical, type LucideIcon } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
   import { portal } from '../actions/portal.ts';
   import { nextMenuIndex } from '../utils/menuNavigation';
@@ -13,7 +13,7 @@
   }: { 
     children?: Snippet; 
     align?: 'left' | 'right';
-    icon?: any;
+    icon?: LucideIcon;
     title?: string;
     buttonClass?: string;
   } = $props();

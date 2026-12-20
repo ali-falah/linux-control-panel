@@ -10,6 +10,7 @@
   import { uiStore } from '../stores/ui.svelte.ts';
   import { aiStore } from '../stores/aiStore.svelte.ts';
   import { portal } from '../actions/portal.ts';
+  import { errorText } from '../utils/errors.ts';
 
   let activeCategoryTab = $state<'appearance' | 'ai' | 'system'>('appearance');
   let showKey = $state(false);
@@ -110,11 +111,11 @@
           success: true,
           message: `Connected successfully! ${models.length} local models detected.`,
         };
-      } catch (e: any) {
+      } catch (e: unknown) {
         aiStore.ollamaConnected = false;
         testStatus = {
           success: false,
-          message: `Connection failed: ${typeof e === 'string' ? e : e?.message || String(e)}`,
+          message: `Connection failed: ${errorText(e)}`,
         };
       } finally {
         testLoading = false;
@@ -127,8 +128,8 @@
           model: draftCloudModel,
         });
         testStatus = { success: true, message: msg };
-      } catch (e: any) {
-        const msg = typeof e === 'string' ? e : e?.message || String(e);
+      } catch (e: unknown) {
+        const msg = errorText(e);
         testStatus = { success: false, message: `Cloud Test Failed: ${msg}` };
       } finally {
         testLoading = false;
