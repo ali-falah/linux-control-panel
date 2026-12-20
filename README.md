@@ -145,7 +145,7 @@ sudo dnf install ./src-tauri/target/release/bundle/rpm/Control\ Panel-*.x86_64.r
 Download the release assets (`Control Panel_*.AppImage`, `lcp-admin`, `com.controlpanel.pkexec.policy`, `50-linux-control-panel.rules`) into the same directory and make the AppImage executable:
 
 ```bash
-chmod +x "Control Panel_0.3.0_amd64.AppImage"
+chmod +x "Control Panel_0.4.0_amd64.AppImage"
 ```
 
 The AppImage is **not a complete package**: it does not install the root helper `lcp-admin` or the PolicyKit policy/rules, and the app only uses `/usr/local/libexec/lcp-admin` or `/usr/bin/lcp-admin` (`src-tauri/src/commands/admin.rs:21-24`). Without these files, privileged actions do not work. Install them once from the release assets:
@@ -159,7 +159,7 @@ sudo install -m 644 50-linux-control-panel.rules /etc/polkit-1/rules.d/
 See [PolicyKit Configuration](#-policykit-configuration) for details. The AppImage requires FUSE 2 at runtime; without it, run it with `--appimage-extract-and-run`:
 
 ```bash
-"./Control Panel_0.3.0_amd64.AppImage" --appimage-extract-and-run
+"./Control Panel_0.4.0_amd64.AppImage" --appimage-extract-and-run
 ```
 
 ---

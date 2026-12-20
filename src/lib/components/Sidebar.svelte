@@ -756,29 +756,20 @@
     display: grid;
     place-items: center;
     flex-shrink: 0;
-    overflow: hidden;
-    border-radius: 10px;
-    background: linear-gradient(145deg,
-      color-mix(in srgb, var(--color-accent) 78%, #ffffff),
-      var(--color-accent) 55%,
-      color-mix(in srgb, var(--color-accent) 82%, #000000));
-    box-shadow:
-      0 4px 12px -4px color-mix(in srgb, var(--color-accent) 55%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.35),
-      inset 0 -1px 1px rgba(0, 0, 0, 0.18);
+    border-radius: 8px;
+    background: transparent;
+    box-shadow: 0 4px 12px -4px rgba(7, 59, 72, 0.45);
     transition: transform 0.18s ease, box-shadow 0.18s ease;
   }.sidebar-logo:hover .logo-icon {
     transform: translateY(-1px);
-    box-shadow:
-      0 8px 18px -5px color-mix(in srgb, var(--color-accent) 60%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.4),
-      inset 0 -1px 1px rgba(0, 0, 0, 0.18);
+    box-shadow: 0 8px 18px -5px rgba(7, 59, 72, 0.5);
   }.logo-img {
-    height: 29px;
-    width: auto;
-    max-width: 30px;
+    height: 34px;
+    width: 34px;
+    max-width: 34px;
+    display: block;
     object-fit: contain;
-    filter: drop-shadow(0 1px 1.5px rgba(6, 20, 25, 0.35));
+    filter: drop-shadow(0 1px 1.5px rgba(6, 20, 25, 0.28));
     pointer-events: none;
   }.logo-text {
     display: flex;
