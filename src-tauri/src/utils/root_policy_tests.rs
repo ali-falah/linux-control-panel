@@ -1761,6 +1761,7 @@ mod repo_content_policy_tests {
 
     #[test]
     fn deletion_of_an_existing_file_keeps_untouched_weak_siblings() {
+        let _fixture_guard = super::lock_fixture_tests();
         let path = "/tmp/lcp-admin-test-fixture/etc/yum.repos.d/deletion-only.repo";
         std::fs::create_dir_all("/tmp/lcp-admin-test-fixture/etc/yum.repos.d").unwrap();
         let original = "[target]\nbaseurl=https://one.example/r\ngpgcheck=1\n\n[sibling]\nbaseurl=https://two.example/r\ngpgcheck=0\n";
