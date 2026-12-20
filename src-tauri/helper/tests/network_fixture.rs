@@ -17,7 +17,6 @@ const UUID: &str = "8a3b2c1d-4e5f-6a7b-8c9d-0e1f2a3b4c5d";
 #[derive(Debug)]
 struct Run {
     code: i32,
-    stdout: String,
     stderr: String,
 }
 
@@ -53,7 +52,6 @@ fn run_helper(args: &[&str]) -> Run {
         .unwrap_or_else(|err| panic!("unexpected spawn error {err}"));
     Run {
         code: output.status.code().unwrap_or(101),
-        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
         stderr: String::from_utf8_lossy(&output.stderr).to_string(),
     }
 }

@@ -20,7 +20,6 @@ const HELPER: &str = env!("CARGO_BIN_EXE_lcp-admin");
 #[derive(Debug)]
 struct Run {
     code: i32,
-    stdout: String,
     stderr: String,
 }
 
@@ -48,7 +47,6 @@ fn run_helper_with_stdin(args: &[&str], stdin: &str) -> Run {
     let output = child.wait_with_output().unwrap();
     Run {
         code: output.status.code().unwrap_or(101),
-        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
         stderr: String::from_utf8_lossy(&output.stderr).to_string(),
     }
 }

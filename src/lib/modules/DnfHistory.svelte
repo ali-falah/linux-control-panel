@@ -12,7 +12,7 @@
   import KebabMenu from '../components/KebabMenu.svelte';
   import DnfDryRunModal from '../components/DnfDryRunModal.svelte';
 
-  import { tick } from 'svelte';
+  import { tick, onDestroy } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -945,6 +945,13 @@
       clearInterval(logFollowTimer);
       logFollowTimer = null;
       logFollow = false;
+    }
+  });
+
+  onDestroy(() => {
+    if (logFollowTimer) {
+      clearInterval(logFollowTimer);
+      logFollowTimer = null;
     }
   });
 

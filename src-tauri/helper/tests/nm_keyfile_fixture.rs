@@ -20,7 +20,6 @@ const KEYFILE: &str = "[connection]\nid=Work VPN\nuuid=1111\ntype=vpn\n\n\
 
 struct Run {
     code: i32,
-    stdout: String,
     stderr: String,
 }
 
@@ -67,7 +66,6 @@ fn run_helper(args: &[&str], stdin: &str) -> Run {
     let output = child.wait_with_output().expect("the helper could not finish");
     Run {
         code: output.status.code().unwrap_or(101),
-        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
         stderr: String::from_utf8_lossy(&output.stderr).to_string(),
     }
 }
