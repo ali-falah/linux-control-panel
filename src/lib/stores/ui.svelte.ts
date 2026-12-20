@@ -27,7 +27,6 @@ export type TabId =
   | 'shell-env'
   | 'security-auditor'
   | 'ssh-cert-manager'
-  | 'device-manager'
   | 'network-manager'
   | 'app-manager'
   | 'journal-logs'

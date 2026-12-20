@@ -3,7 +3,7 @@
   import { Package, History, LayoutGrid, Layers, Settings2, Globe } from '@lucide/svelte';
   import { Users, Shield, Cpu, ShieldCheck, Clock, FileText, Server } from '@lucide/svelte';
   import { ChevronLeft, ChevronRight, Database, Terminal, ChevronDown } from '@lucide/svelte';
-  import { HardDrive, Wifi, Activity, Search, LayoutDashboard, KeyRound, Network } from '@lucide/svelte';
+  import { Wifi, Activity, Search, LayoutDashboard, KeyRound, Network } from '@lucide/svelte';
   import { Sun, Moon, Settings } from '@lucide/svelte';
   import { uiStore, type TabId } from '../stores/ui.svelte.ts';
   import { isAdvancedOnly } from '../utils/tabInfo.ts';
@@ -157,7 +157,6 @@
       label: 'System & Hardware',
       icon: Cpu,
       items: [
-        { id: 'device-manager',  label: 'Device Manager',  icon: HardDrive, desc: 'Disks, SMART & hardware' },
         { id: 'cron-manager',    label: 'Scheduled Tasks', icon: Clock, desc: 'Crontab jobs & timers' },
         { id: 'env-manager',     label: 'Environment',     icon: FileText, desc: 'System environment vars' },
         { id: 'shell-env',       label: 'Shell Environment', icon: Terminal, desc: 'Zsh / Bash profile config' },

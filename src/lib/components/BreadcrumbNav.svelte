@@ -113,7 +113,7 @@
 
     // B) Jump to Journal Logs for a path / disk (e.g. /var/log from storage)
     if (currentTabId === 'journal-logs' && journalContext?.search && !journalContext?.unit) {
-      if (!trail.some(t => t.tab === 'device-manager' || t.tab === 'system-monitor')) {
+      if (!trail.some(t => t.tab === 'system-monitor')) {
         trail.push({
           label: 'Storage & Disks',
           tab: 'system-monitor' as TabId,

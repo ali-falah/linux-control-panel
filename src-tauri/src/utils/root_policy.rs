@@ -47,8 +47,8 @@ pub const ALLOWED_ROOT_PROGRAMS: &[&str] = &[
     // overwrite, replace or relabel a file belongs to a named action)
     "cat", "ls", "stat", "grep", "tail", "head", "zcat", "cut", "sort", "wc", "tr",
     "mkdir", "date", "readlink", "dirname", "basename",
-    // hardware and boot
-    "modprobe", "rmmod", "fail2ban-client",
+    // security daemons
+    "fail2ban-client",
     // the root helper itself — named-action dispatch only (check_helper_action)
     "lcp-admin",
     // web servers (test/config reads only)
@@ -2407,14 +2407,6 @@ pub(crate) fn is_module_name(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
-/// Block device operand — the app only ever sends `/dev/<name>`.
-fn is_device_path(value: &str) -> bool {
-    match value.strip_prefix("/dev/") {
-        Some(name) => !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()),
-        None => false,
-    }
-}
-
 fn is_ipv4_or_ipv6_token(value: &str) -> bool {
     !value.is_empty() && value.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':')
 }
@@ -3599,41 +3591,6 @@ fn check_renice(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_smartctl(args: &[String]) -> Result<(), String> {
-    const PROGRAM: &str = "smartctl";
-    let test_types = ["short", "long", "offline", "conveyance"];
-    let mut saw_device = false;
-    let mut index = 0;
-    while index < args.len() {
-        let arg = args[index].as_str();
-        if arg.starts_with('-') {
-            match arg {
-                // read all attributes as JSON / identity / health / scan bus
-                "-a" | "-j" | "-i" | "-H" | "--scan" => {}
-                // -t <type>: trigger a self test
-                "-t" => {
-                    let value = flag_value(PROGRAM, arg, &mut index, args)?;
-                    require(
-                        PROGRAM,
-                        &value,
-                        "a self test type for -t",
-                        |v| test_types.contains(&v),
-                    )?;
-                }
-                _ => return Err(flag_not_allowed(PROGRAM, arg)),
-            }
-        } else {
-            require(PROGRAM, arg, "a device path like /dev/sda", is_device_path)?;
-            saw_device = true;
-        }
-        index += 1;
-    }
-    if !saw_device {
-        return Err(operand_not_allowed(PROGRAM, "", "a device path is required"));
-    }
-    Ok(())
-}
-
 /// `process_renice <pid> <priority>`: the privileged renice action. It is only
 /// for the negative-niceness case (the app keeps positive renicing
 /// unprivileged) and refuses protected system PIDs.
@@ -3684,75 +3641,6 @@ pub fn smart_device_valid(device: &str) -> Result<(), String> {
         if !metadata.file_type().is_block_device() {
             return Err(format!("the SMART device {device} is not a block device"));
         }
-    }
-    Ok(())
-}
-
-/// SMART self-test types accepted by the Device Manager UI and smartctl.
-pub fn smart_test_type_valid(test_type: &str) -> Result<(), String> {
-    if matches!(test_type, "short" | "long" | "offline" | "conveyance") {
-        Ok(())
-    } else {
-        Err(format!(
-            "the SMART self-test type must be short|long|offline|conveyance, got: {test_type}"
-        ))
-    }
-}
-
-/// Optional smartctl `-d` device type, as reported by `smartctl --scan -j`.
-/// USB bridges and RAID controllers need values such as `sat` or
-/// `megaraid,0`; this accepts only one safe argument and never an option.
-pub fn smart_device_type_valid(device_type: &str) -> Result<(), String> {
-    if device_type.is_empty()
-        || device_type.len() > 40
-        || device_type.starts_with('-')
-        || !device_type
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '_' | '-' | '/'))
-    {
-        return Err(format!(
-            "the SMART device type must be one argument such as sat or megaraid,0, got: {device_type}"
-        ));
-    }
-    Ok(())
-}
-
-/// A PCI address such as "0000:00:1f.6". Only characters a sysfs path can
-/// contain are allowed, so the value can never traverse out of the PCI tree.
-pub fn pci_slot_valid(slot: &str) -> Result<(), String> {
-    if slot.is_empty()
-        || slot.len() > 16
-        || slot.matches(':').count() != 2
-        || !slot.contains('.')
-        || !slot
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
-    {
-        return Err(format!(
-            "the PCI slot must look like 0000:00:1f.6, got: {slot}"
-        ));
-    }
-    Ok(())
-}
-
-fn check_module_tools(program: &str, args: &[String]) -> Result<(), String> {
-    for arg in args {
-        if arg.starts_with('-') {
-            return Err(flag_not_allowed(program, arg));
-        }
-        require(
-            program,
-            arg,
-            "a kernel module name (e.g. 8021q)",
-            is_module_name,
-        )?;
-    }
-    if args.is_empty() {
-        return Err(operand_not_allowed(
-            program,
-            "",
-            "a kernel module name is required",
-        ));
     }
     Ok(())
 }
@@ -4351,10 +4239,6 @@ pub(crate) const HELPER_ACTIONS: &[&str] = &[
     "nmcli_interface_state",
     "process_renice",
     "smart_health",
-    "smart_data",
-    "smart_self_test",
-    "inventory_scan",
-    "pci_reset",
     "nm_store_keyfile_secret",
 ];
 
@@ -4571,12 +4455,6 @@ const HELPER_COPR_ACTIONS: &[&str] = &["copr_manage"];
 const HELPER_NMCLI_INTERFACE_STATE_ACTIONS: &[&str] = &["nmcli_interface_state"];
 const HELPER_PROCESS_RENICE_ACTIONS: &[&str] = &["process_renice"];
 const HELPER_SMART_HEALTH_ACTIONS: &[&str] = &["smart_health"];
-const HELPER_SMART_DATA_ACTIONS: &[&str] = &["smart_data"];
-const HELPER_SMART_SELF_TEST_ACTIONS: &[&str] = &["smart_self_test"];
-/// `inventory_scan` takes no parameters and returns `lshw -json` from root.
-const HELPER_INVENTORY_ACTIONS: &[&str] = &["inventory_scan"];
-/// `pci_reset <slot>` unbinds and rebinds one PCI function's driver.
-const HELPER_PCI_RESET_ACTIONS: &[&str] = &["pci_reset"];
 /// `nm_store_keyfile_secret <connection-name> <vpn-password|wifi-psk>` with
 /// the secret on stdin. The connection name is confined; the secret never
 /// appears in argv.
@@ -5428,53 +5306,6 @@ fn check_helper_action(args: &[String]) -> Result<(), String> {
         smart_device_valid(&args[1])?;
         return Ok(());
     }
-    if HELPER_SMART_DATA_ACTIONS.contains(&action.as_str()) {
-        if args.len() != 2 && args.len() != 3 {
-            return Err(operand_not_allowed(
-                "lcp-admin",
-                action,
-                "this action takes a device path and an optional smartctl device type",
-            ));
-        }
-        smart_device_valid(&args[1])?;
-        if let Some(device_type) = args.get(2) {
-            smart_device_type_valid(device_type)?;
-        }
-        return Ok(());
-    }
-    if HELPER_INVENTORY_ACTIONS.contains(&action.as_str()) {
-        if args.len() != 1 {
-            return Err(operand_not_allowed(
-                "lcp-admin",
-                action,
-                "this action takes no arguments",
-            ));
-        }
-        return Ok(());
-    }
-    if HELPER_PCI_RESET_ACTIONS.contains(&action.as_str()) {
-        if args.len() != 2 {
-            return Err(operand_not_allowed(
-                "lcp-admin",
-                action,
-                "this action takes exactly one PCI slot address",
-            ));
-        }
-        pci_slot_valid(&args[1])?;
-        return Ok(());
-    }
-    if HELPER_SMART_SELF_TEST_ACTIONS.contains(&action.as_str()) {
-        if args.len() != 3 {
-            return Err(operand_not_allowed(
-                "lcp-admin",
-                action,
-                "this action takes a device path and a test type",
-            ));
-        }
-        smart_device_valid(&args[1])?;
-        smart_test_type_valid(&args[2])?;
-        return Ok(());
-    }
     if HELPER_NM_KEYFILE_SECRET_ACTIONS.contains(&action.as_str()) {
         if args.len() != 3 {
             return Err(operand_not_allowed(
@@ -5794,8 +5625,6 @@ pub fn ensure_arguments_for_program(program: &str, args: &[String]) -> Result<()
         "userdel" => check_userdel(args),
         "usermod" => check_usermod(args),
         "groupadd" | "groupdel" | "groupmod" => check_group_tools(base.as_str(), args),
-        "smartctl" => check_smartctl(args),
-        "modprobe" | "rmmod" => check_module_tools(base.as_str(), args),
         "fail2ban-client" => check_fail2ban(args),
         "nmcli" => check_nmcli(args),
         "nmcli_connection_save" => check_nmcli_connection_save(args),
@@ -7131,17 +6960,6 @@ mod argument_policy_tests {
 
     #[test]
     fn the_remaining_real_call_shapes_are_reviewed() {
-        ok("smartctl", &["-a", "-j", "/dev/sda"]);
-        ok("smartctl", &["-t", "short", "/dev/nvme0n1"]);
-        ok("smartctl", &["-H", "-i", "/dev/vdb"]);
-        refused("smartctl", &["-a", "sda"]); // device without its /dev prefix
-        refused("smartctl", &["-t", "dangerous", "/dev/sda"]);
-        refused("smartctl", &["--all", "/dev/sda"]);
-
-        ok("modprobe", &["8021q"]);
-        ok("rmmod", &["floppy"]);
-        refused("modprobe", &["--force"]);
-
         ok("fail2ban-client", &["status"]);
         ok("fail2ban-client", &["status", "sshd"]);
         ok("fail2ban-client", &["set", "sshd", "banip", "192.0.2.1"]);
@@ -9984,54 +9802,10 @@ mod system_info_validator_tests {
     }
 
     #[test]
-    fn smart_test_type_is_closed() {
-        use super::smart_test_type_valid;
-        for test_type in ["short", "long", "offline", "conveyance"] {
-            smart_test_type_valid(test_type).expect("valid self-test type");
-        }
-        for test_type in ["", "extended", "SHORT", "short;reboot"] {
-            assert!(smart_test_type_valid(test_type).is_err(), "{test_type:?}");
-        }
-    }
-
-    #[test]
-    fn smart_device_type_is_one_safe_argument() {
-        use super::smart_device_type_valid;
-        for device_type in ["sat", "nvme", "scsi", "megaraid,0", "aacraid,0,0,0", "usbasm1352r,0"] {
-            smart_device_type_valid(device_type).expect("valid smartctl device type");
-        }
-        for device_type in ["", "-d", "sat --all", "sat;reboot", "sat/../x", "x".repeat(41).as_str()] {
-            assert!(
-                smart_device_type_valid(device_type).is_err(),
-                "{device_type:?} must be refused"
-            );
-        }
-    }
-
-    #[test]
-    fn pci_slots_are_validated_before_any_sysfs_access() {
-        use super::pci_slot_valid;
-        for slot in ["0000:00:1f.6", "0000:3b:00.0", "0000:00:02.0"] {
-            pci_slot_valid(slot).expect("valid PCI slot");
-        }
-        for slot in ["", "../../etc/shadow", "0000:00:1f.6/../../x", "::::", "0000:00:1f"] {
-            assert!(pci_slot_valid(slot).is_err(), "{slot:?} must be refused");
-        }
-        check_lcp(&["pci_reset", "0000:00:1f.6"]).expect("valid PCI reset gate shape");
-        assert!(check_lcp(&["pci_reset", "../../etc/shadow"]).is_err());
-        assert!(check_lcp(&["pci_reset"]).is_err());
-        check_lcp(&["inventory_scan"]).expect("inventory scan takes no arguments");
-        assert!(check_lcp(&["inventory_scan", "x"]).is_err());
-    }
-
-    #[test]
     fn smart_device_only_accepts_a_direct_non_symlink_device_path() {
         assert!(smart_device_valid("/etc/passwd").is_err());
         assert!(smart_device_valid("/dev/../etc/passwd").is_err());
         assert!(smart_device_valid("/dev/disk/by-id/foo").is_err());
-        assert!(check_lcp(&["smart_data", "/etc/passwd"]).is_err());
-        assert!(check_lcp(&["smart_self_test", "/etc/passwd", "long"]).is_err());
-        assert!(check_lcp(&["smart_self_test", "/etc/passwd", "bad"]).is_err());
 
         #[cfg(not(feature = "test-fixture"))]
         {
@@ -10051,11 +9825,6 @@ mod system_info_validator_tests {
             let device_str = device.to_str().unwrap().to_string();
             smart_device_valid(&device_str).expect("fixture regular file is allowed");
             check_lcp(&["smart_health", &device_str]).expect("valid health gate shape");
-            check_lcp(&["smart_data", &device_str]).expect("valid data gate shape");
-            check_lcp(&["smart_data", &device_str, "sat"]).expect("valid typed data gate shape");
-            assert!(check_lcp(&["smart_data", &device_str, "sat --all"]).is_err());
-            check_lcp(&["smart_self_test", &device_str, "long"])
-                .expect("valid self-test gate shape");
 
             let link = dev_dir.join("validator-link");
             let _ = std::fs::remove_file(&link);

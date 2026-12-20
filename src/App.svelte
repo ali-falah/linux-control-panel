@@ -228,15 +228,6 @@
           {:then module}
             <module.default />
           {/await}
-        {:else if uiStore.activeTab === 'device-manager'}
-          {#await import('./lib/modules/DeviceManager.svelte')}
-            <div class="module-lazy-loader">
-              <div class="module-lazy-spinner"></div>
-              <span>Loading Device Manager…</span>
-            </div>
-          {:then module}
-            <module.default />
-          {/await}
         {:else if uiStore.activeTab === 'app-manager'}
           {#await import('./lib/modules/AppManager.svelte')}
             <div class="module-lazy-loader">

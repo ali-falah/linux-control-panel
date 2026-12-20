@@ -54,10 +54,7 @@
           "libwebkit2gtk-4.1-0",
           "libgtk-3-0",
           "libayatana-appindicator3-1",
-          "lshw",
-          "smartmontools",
-          "pciutils",
-          "usbutils"
+          "smartmontools"
         ],
         "files": {
           "/usr/share/polkit-1/actions/com.controlpanel.pkexec.policy": "polkit/com.controlpanel.pkexec.policy",
@@ -69,10 +66,7 @@
         "depends": [
           "webkit2gtk4.1",
           "gtk3",
-          "lshw",
-          "smartmontools",
-          "pciutils",
-          "usbutils"
+          "smartmontools"
         ],
         "files": {
           "/usr/share/polkit-1/actions/com.controlpanel.pkexec.policy": "polkit/com.controlpanel.pkexec.policy",

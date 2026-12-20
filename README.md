@@ -61,7 +61,6 @@
 | Module | Description & Capabilities |
 | :--- | :--- |
 | ⚙️ **Service Manager** | Systemd Unit Browser (Services, Timers, Sockets, Mounts, Targets), status filtering (`Active`, `Failed`, `Enabled`, `Disabled`), lifecycle controls (Start, Stop, Restart, Enable, Disable, Mask, Unmask), new-unit wizard, editable drop-in override plus read-only effective unit view, boot analyzer, and inline `journalctl -u` log stream. |
-| 🔌 **Device Manager** | Searchable hardware inventory (`lshw`) with class filters and an administrator detailed scan for serials/capabilities, a per-device details drawer with **PCI driver reset** and guarded module unload, **SMART health, key indicators, type-aware self-test progress & logs** (`smartctl`), and PCI/USB bus topology (`lspci`, `lsusb`). |
 | 👥 **User Manager** | System Users & Groups manager (`/etc/passwd`, `/etc/group`), user creation & deletion, password management, UID/GID config, default shell selector (`bash`, `zsh`, `fish`), **Sudoers Privilege Rule Builder** (`/etc/sudoers.d/`), and SSH Authorized Keys manager (`~/.ssh/authorized_keys`). |
 | 💻 **Shell Environment** | Graphical editor for shell environment files (`.bashrc`, `.zshrc`, `.bash_profile`), **Shell Aliases Manager** (create, edit, toggle, delete command aliases), **PATH Variable Visual Manager** (add, reorder, or remove directory paths), and shell config backup helper. |
 | 🌐 **Hosts Manager** | Graphical `/etc/hosts` editor with search, status and category filters, an add/edit drawer with IP/hostname/category validation, enable/disable and deletion, right-click row actions (edit, toggle, copy, Nginx VHost), duplicate-mapping warnings, and an exact diff preview before a polkit-authenticated save. |
@@ -102,8 +101,8 @@ sudo dnf install -y \
   libappindicator-gtk3-devel \
   librsvg2-devel
 
-# Hardware inspection tools used by Device Manager
-sudo dnf install -y lshw smartmontools pciutils usbutils
+# Disk health tool used by System Monitor
+sudo dnf install -y smartmontools
 
 # Node.js (v20+)
 sudo dnf install -y nodejs npm

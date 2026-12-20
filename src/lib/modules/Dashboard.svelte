@@ -810,21 +810,6 @@
             item.fs_type
           ),
       },
-      {
-        label: 'Open Device & Disk Manager',
-        icon: HardDrive,
-        color: 'var(--color-accent)',
-        action: () => uiStore.navigateTo('device-manager', 'list'),
-      },
-      {
-        label: 'Check SMART Health & Diagnostics',
-        icon: Activity,
-        color: 'var(--color-success)',
-        action: () => {
-          uiStore.navigateTo('device-manager', 'smart');
-          uiStore.addToast('Jumped to Disk Health & Diagnostics', 'info');
-        },
-      },
       { label: '', divider: true },
       {
         label: `Copy Device Node (${item.device})`,

@@ -14,7 +14,6 @@ import {
   Wifi,
   Globe,
   Settings2,
-  HardDrive,
   Terminal,
   Database
 } from '@lucide/svelte';
@@ -32,7 +31,6 @@ export const TAB_INFO: Record<string, { label: string; icon: any }> = {
   'copr-browser': { label: 'Copr Browser', icon: Package },
   'journal-logs': { label: 'Journal Logs', icon: FileText },
   'service-manager': { label: 'Service Manager', icon: Settings2 },
-  'device-manager': { label: 'Device Manager', icon: HardDrive },
   'network-manager': { label: 'Advanced Network', icon: Wifi },
   'hosts-manager': { label: 'Hosts Manager', icon: Globe },
   'firewall-manager': { label: 'Firewall Manager', icon: Shield },

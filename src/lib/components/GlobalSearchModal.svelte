@@ -1,7 +1,7 @@
 <script lang="ts">
   import { 
     Search, X, LayoutDashboard, Activity, Server, Package, Layers, Globe, Shield, 
-    ShieldAlert, FileText, HardDrive, Terminal, Sliders, Lock, Cpu, User, FolderLock, 
+    ShieldAlert, FileText, Terminal, Sliders, Lock, Cpu, User, FolderLock, 
     Settings, Sparkles, Sun, Moon, ArrowRight, Zap, RefreshCw, Clock, History,
     CheckCircle2, AlertTriangle, Play, Flame, CornerDownLeft, Trash2, Key, Database,
     SlidersHorizontal, Compass, Timer, FileCode, Save
@@ -212,16 +212,6 @@
       keywords: 'env environment variables path shell bash zsh profile exports',
       tabId: 'shell-env',
       action: () => { uiStore.navigateTo('shell-env'); uiStore.closeSearchModal(); }
-    },
-    {
-      id: 'page-device-manager',
-      title: 'Hardware Devices & Storage',
-      description: 'Storage disks, partitions, PCI devices, USB peripherals, and GPU info',
-      category: 'Pages',
-      icon: HardDrive,
-      keywords: 'devices hardware disk partition storage pci usb gpu cpu smart',
-      tabId: 'device-manager',
-      action: () => { uiStore.navigateTo('device-manager'); uiStore.closeSearchModal(); }
     },
     {
       id: 'page-ssh-cert-manager',
@@ -620,44 +610,6 @@
       tabId: 'firewall-manager',
       subTab: 'interfaces',
       action: () => { uiStore.navigateTo('firewall-manager', 'interfaces'); uiStore.closeSearchModal(); }
-    },
-
-    // ── Storage & Disks Tabs ──
-    {
-      id: 'tab-device-disks',
-      title: 'Physical Disks & Partitions',
-      description: 'Inspect NVMe, SSD, and HDD physical drives, filesystem types, and mount points',
-      category: 'Tabs',
-      breadcrumb: 'Storage Devices › Disks & Partitions',
-      icon: HardDrive,
-      keywords: 'disks partitions nvme ssd hdd block devices ext4 btrfs xfs size mounts',
-      tabId: 'device-manager',
-      subTab: 'list',
-      action: () => { uiStore.navigateTo('device-manager', 'list'); uiStore.closeSearchModal(); }
-    },
-    {
-      id: 'tab-device-smart',
-      title: 'SMART Disk Health Diagnostics',
-      description: 'View drive health status, power-on hours, bad sectors, and drive temperature',
-      category: 'Tabs',
-      breadcrumb: 'Storage Devices › SMART Health',
-      icon: Activity,
-      keywords: 'smart health diagnostics disk health bad sectors temperature ssd wear lifespan',
-      tabId: 'device-manager',
-      subTab: 'smart',
-      action: () => { uiStore.navigateTo('device-manager', 'smart'); uiStore.closeSearchModal(); }
-    },
-    {
-      id: 'tab-device-topology',
-      title: 'Hardware Device Topology Tree',
-      description: 'Full hardware tree hierarchy including PCI devices, USB buses, and bridges',
-      category: 'Tabs',
-      breadcrumb: 'Storage Devices › Hardware Tree',
-      icon: Cpu,
-      keywords: 'topology hardware tree lshw pci usb bridge memory motherboard bus',
-      tabId: 'device-manager',
-      subTab: 'topology',
-      action: () => { uiStore.navigateTo('device-manager', 'topology'); uiStore.closeSearchModal(); }
     },
 
     // ── NGINX Tabs ──
