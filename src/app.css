@@ -1095,6 +1095,12 @@ input[type="password"]::placeholder {
 .text-success { color: var(--color-success); }
 .text-warn { color: var(--color-warning); }
 .text-error { color: var(--color-error); }
+.text-emerald { color: var(--color-success); }
+.text-amber { color: var(--color-warning); }
+.text-purple { color: #a855f7; }
+.text-rose { color: var(--color-error); }
+.text-secondary { color: var(--color-text-secondary); }
+.spin { animation: spin-cw 0.75s linear infinite; }
 
 /* Keyboard focus must be visible on every custom control, not only the ones
    that happen to define it. :where() keeps specificity at zero so component

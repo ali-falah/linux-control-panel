@@ -19,6 +19,10 @@
   import { aiStore } from '../stores/aiStore.svelte.ts';
   import { redactSensitiveData } from '../utils/aiRedaction';
   import PageHeader from '../components/PageHeader.svelte';
+  import ShellVariablesTab from './shell-env/ShellVariablesTab.svelte';
+  import ShellPathTab from './shell-env/ShellPathTab.svelte';
+  import ShellProfileFilesTab from './shell-env/ShellProfileFilesTab.svelte';
+  import ShellPreviewTab from './shell-env/ShellPreviewTab.svelte';
 
   // ─── AI Terminal Assistant State ──────────────────────────────────────────
   let showAiAssistant = $state(false);
@@ -91,8 +95,10 @@
   let groupStates = $state<Record<string, boolean>>({});
   let editingVar = $state<{ v: ShellVar; newName: string; newValue: string } | null>(null);
   let addVarForm = $state<{ targetFile: string; name: string; value: string } | null>(null);
+  let showAddVarDrawer = $state(false);
   let savingVar = $state(false);
   let filterVars = $state('');
+  let variableFilter = $state<'all' | 'files' | 'conflicts'>('all');
   let showLiveValues = $state(false);
   let liveValuesMap = $state<Map<string, string>>(new Map());
   let loadingLive = $state(false);
@@ -101,6 +107,7 @@
   let pathEntries = $state<PathEntry[]>([]);
   let pathLoading = $state(false);
   let addPathForm = $state<{ directory: string; profile_path: string } | null>(null);
+  let showAddPathDrawer = $state(false);
   let profileFiles = $state<ProfileFile[]>([]);
 
   // Files tab
@@ -165,18 +172,34 @@
     return m;
   });
 
-  const filteredGroups = $derived(
-    filterVars
-      ? varGroups.map(g => ({
+  const filteredGroups = $derived.by(() => {
+    let groups = varGroups;
+
+    if (variableFilter === 'files') {
+      groups = groups.filter(g => g.vars.length > 0);
+    } else if (variableFilter === 'conflicts') {
+      groups = groups
+        .map(g => ({
           ...g,
-          vars: g.vars.filter(
-            v =>
-              v.name.toLowerCase().includes(filterVars.toLowerCase()) ||
-              v.value.toLowerCase().includes(filterVars.toLowerCase()),
-          ),
-        })).filter(g => g.vars.length > 0)
-      : varGroups
-  );
+          vars: g.vars.filter(v => (conflictMap.get(v.name)?.length ?? 0) > 1),
+        }))
+        .filter(g => g.vars.length > 0);
+    }
+
+    if (!filterVars.trim()) return groups;
+
+    const q = filterVars.toLowerCase();
+    return groups
+      .map(g => ({
+        ...g,
+        vars: g.vars.filter(
+          v =>
+            v.name.toLowerCase().includes(q) ||
+            v.value.toLowerCase().includes(q),
+        ),
+      }))
+      .filter(g => g.vars.length > 0);
+  });
 
   const filteredLiveEnv = $derived(
     liveEnv.filter(v => {
@@ -251,7 +274,7 @@
 
   function isGroupExpanded(path: string) {
     if (path in groupStates) return groupStates[path];
-    return filterVars.trim().length > 0;
+    return filterVars.trim().length > 0 || variableFilter !== 'all';
   }
 
   function toggleGroup(path: string) {
@@ -260,6 +283,7 @@
 
   function startAddVar(targetFile: string) {
     addVarForm = { targetFile, name: '', value: '' };
+    showAddVarDrawer = true;
   }
 
   function startEditVar(v: ShellVar) {
@@ -285,6 +309,7 @@
       uiStore.addToast(`Added export ${addVarForm.name} ✓`, 'success');
       statusStore.setLastCommand(`echo "export ${addVarForm.name}=..." >> ${addVarForm.targetFile}`, 0, true);
       addVarForm = null;
+      showAddVarDrawer = false;
       await loadVarGroups();
     } catch (e) {
       uiStore.addToast(`Failed to save: ${e}`, 'error');
@@ -360,6 +385,11 @@
     }
   }
 
+  function startAddPath() {
+    addPathForm = { directory: '', profile_path: profileFiles[0]?.path ?? '' };
+    showAddPathDrawer = true;
+  }
+
   async function addPathEntry() {
     if (!addPathForm?.directory.trim() || !addPathForm?.profile_path) {
       uiStore.addToast('Directory and target profile are required', 'warning');
@@ -373,6 +403,7 @@
       uiStore.addToast(`Added ${addPathForm.directory} to PATH ✓`, 'success');
       statusStore.setLastCommand(`echo 'export PATH="$PATH:${addPathForm.directory}"' >> ${addPathForm.profile_path}`, 0, true);
       addPathForm = null;
+      showAddPathDrawer = false;
       await loadPathEntries();
     } catch (e) {
       uiStore.addToast(`Failed to add PATH entry: ${e}`, 'error');
@@ -660,21 +691,43 @@
 
   <div class="controls-row">
     {#if activeTab === 'variables'}
-      <div class="var-summary" aria-label="Variable summary">
-        <span class="summary-stat">
+      <div class="var-summary" aria-label="Filter variables">
+        <button
+          type="button"
+          class="summary-stat"
+          class:active={variableFilter === 'all'}
+          aria-pressed={variableFilter === 'all'}
+          onclick={() => { variableFilter = 'all'; filterVars = ''; }}
+          title="Show all variables"
+        >
           <Variable size={12} /><strong>{totalVars}</strong> {totalVars === 1 ? 'var' : 'vars'}
-        </span>
+        </button>
         <span class="summary-divider"></span>
-        <span class="summary-stat">
+        <button
+          type="button"
+          class="summary-stat"
+          class:active={variableFilter === 'files'}
+          aria-pressed={variableFilter === 'files'}
+          onclick={() => { variableFilter = variableFilter === 'files' ? 'all' : 'files'; }}
+          title="Show only files with exported variables"
+        >
           <FileCode size={12} /><strong>{filesWithExports}</strong> {filesWithExports === 1 ? 'file' : 'files'}
-        </span>
+        </button>
         <span class="summary-divider"></span>
-        <span class="summary-stat" class:warn={conflictNames > 0} title="Same variable defined in more than one file">
+        <button
+          type="button"
+          class="summary-stat"
+          class:warn={conflictNames > 0}
+          class:active={variableFilter === 'conflicts'}
+          aria-pressed={variableFilter === 'conflicts'}
+          onclick={() => { variableFilter = variableFilter === 'conflicts' ? 'all' : 'conflicts'; }}
+          title="Show only variables defined in more than one file"
+        >
           <AlertTriangle size={12} /><strong>{conflictNames}</strong> {conflictNames === 1 ? 'conflict' : 'conflicts'}
-        </span>
+        </button>
       </div>
     {/if}
-    <div class="tab-actions">
+    <div class="tab-actions" class:preview-actions={activeTab === 'preview'}>
       {#if activeTab === 'variables'}
         <button class="header-refresh-btn" onclick={loadVarGroups} disabled={varsLoading}>
           <RefreshCw size={13} class={varsLoading ? 'animate-spin-slow' : ''} /> Refresh
@@ -690,7 +743,7 @@
         <button class="header-refresh-btn" onclick={loadPathEntries} disabled={pathLoading} id="shell-reload-path">
           <RefreshCw size={14} class={pathLoading ? 'animate-spin-slow' : ''} /> Refresh
         </button>
-        <Button variant="primary" onclick={() => (addPathForm = { directory: '', profile_path: profileFiles[0]?.path ?? '' })} id="shell-add-path">
+        <Button variant="primary" onclick={startAddPath} id="shell-add-path">
           <Plus size={14} /> Add Entry
         </Button>
       {:else if activeTab === 'files'}
@@ -699,510 +752,13 @@
           <Plus size={14} /> New File
         </Button>
       {:else if activeTab === 'preview'}
-        <div style="display:flex; align-items:center; gap:6px;">
-          <span class="text-muted text-xs">Source:</span>
-          <Select bind:value={selectedSourceFile} size="sm" style="width: 150px;">
-            <option value="">Select file…</option>
-            {#each profileFiles as f}
-              <option value={f.path}>{f.display_name}</option>
-            {/each}
-          </Select>
-          <Button variant="outline" disabled={!selectedSourceFile} onclick={() => { const f = profileFiles.find(pf => pf.path === selectedSourceFile); if(f) sourceFile(f); }}>
-            Source
-          </Button>
-        </div>
-        <Button variant="primary" onclick={loadLiveEnv} disabled={previewLoading} id="shell-load-env">
-          {#if previewLoading}<div class="spinner-sm"></div>{:else}<RefreshCw size={14} />{/if}
-          Preview env
-        </Button>
-      {/if}
-    </div>
-  </div>
-
-  <div class="tab-content">
-
-    <!-- ══ VARIABLES ══════════════════════════════════════════════════════ -->
-    {#if activeTab === 'variables'}
-      <div class="tab-section" style="padding: 0; display: flex; flex-direction: column; flex: 1; min-height: 0;">
-        {#if addVarForm}
-          <div class="card add-var-form" style="margin-bottom:24px">
-            <div class="form-title">Add exported variable</div>
-            <div class="add-var-grid">
-              <label class="form-field">
-                <span>Variable name</span>
-                <input type="text" bind:value={addVarForm.name} placeholder="JAVA_HOME" class="mono-input" id="shell-new-var-name" />
-              </label>
-              <label class="form-field">
-                <span>Value</span>
-                <input type="text" bind:value={addVarForm.value} placeholder="/usr/lib/jvm/java-21" class="mono-input" id="shell-new-var-value" />
-              </label>
-              <label class="form-field form-full">
-                <span>Target profile file</span>
-                <Select bind:value={addVarForm.targetFile}  id="shell-new-var-target">
-                  {#each profileFiles as f}
-                    <option value={f.path}>{f.display_name}</option>
-                  {/each}
-                </Select>
-              </label>
-            </div>
-            {#if addVarForm.name}
-              <div class="preview-line">Preview: <code>export {addVarForm.name}="{addVarForm.value}"</code></div>
-            {/if}
-            <div class="form-actions">
-              <Button variant="ghost" class="" onclick={() => (addVarForm = null)}>Cancel</Button>
-              <Button variant="primary" class="" onclick={saveVar} disabled={savingVar} id="shell-save-new-var">
-                {#if savingVar}<div class="spinner-sm"></div>{/if} <Save size={13} /> Save
-              </Button>
-            </div>
-          </div>
-        {/if}
-
-        {#if varsLoading}
-          <div class="center-state"><div class="spinner"></div> Loading...</div>
-        {:else if filteredGroups.length === 0}
-          <div class="empty-state">No exported variables found in profile files</div>
-        {:else}
-          <div class="shell-groups-list module-content-scroll" style="flex: 1; min-height: 0; border: none; border-radius: 0; padding-bottom: 24px;">
-            {#each filteredGroups as group}
-              <div class="shell-group-card">
-                <div
-                  class="sg-header"
-                  role="button"
-                  tabindex="0"
-                  aria-expanded={isGroupExpanded(group.source_path)}
-                  aria-controls={`sg-body-${group.source_path}`}
-                  onclick={() => toggleGroup(group.source_path)}
-                  onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleGroup(group.source_path); } }}
-                  id={`shell-group-${group.source_path}`}
-                >
-                  <span class="sg-chevron" class:expanded={isGroupExpanded(group.source_path)}>
-                    {#if isGroupExpanded(group.source_path)}<ChevronDown size={16} />{:else}<ChevronRight size={16} />{/if}
-                  </span>
-                  <span class="sg-icon-chip" class:system={group.is_system}>
-                    <FileCode size={13} />
-                  </span>
-                  <span class="sg-name">{group.display_name}</span>
-                  <div class="sg-badges">
-                    {#if group.is_system}
-                      <span class="user-badge system-badge">system</span>
-                    {:else}
-                      <span class="user-badge">user</span>
-                    {/if}
-                    <span class="var-count">{group.vars.length} var{group.vars.length !== 1 ? 's' : ''}</span>
-                  </div>
-                </div>
-
-                {#if isGroupExpanded(group.source_path)}
-                  <div class="sg-content" id={`sg-body-${group.source_path}`}>
-                    <div class="sg-table-header">
-                      <div class="col-name">NAME</div>
-                      <div class="col-value">DEFINED VALUE</div>
-                      {#if showLiveValues}<div class="col-value">LIVE VALUE</div>{/if}
-                      <div class="col-actions">ACTIONS</div>
-                    </div>
-                    
-                    {#each group.vars as v}
-                      {@const conflicts = conflictMap.get(v.name) ?? []}
-                      {@const liveVal = liveValuesMap.get(v.name)}
-                      {@const outOfSync = showLiveValues && liveVal !== undefined && liveVal !== v.value}
-                      
-                      <div class="sg-row">
-                        <div class="col-name">
-                          <div class="name-line">
-                            {#if editingVar?.v === v}
-                              <input class="sg-input" bind:value={editingVar.newName} aria-label="Variable name" />
-                            {:else}
-                              <span class="var-name-text">{v.name}</span>
-                              {#if conflicts.length > 1}
-                                <Badge variant="warning" title={`Defined in ${conflicts.length} files: ${conflicts.join(', ')}`}>
-                                  ×{conflicts.length}
-                                </Badge>
-                              {/if}
-                            {/if}
-                          </div>
-                          <span class="var-source" title={`${group.source_path}:${v.line_number}`}>
-                            {group.display_name}:{v.line_number}
-                          </span>
-                        </div>
-                        <div class="col-value">
-                          {#if editingVar?.v === v}
-                            <input class="sg-input" bind:value={editingVar.newValue} />
-                          {:else}
-                            <input class="sg-input" value={v.value || ''} readonly />
-                          {/if}
-                        </div>
-                        {#if showLiveValues}
-                          <div class="col-value">
-                            {#if liveVal !== undefined}
-                              <input class="sg-input" value={liveVal || ''} readonly style="color: {outOfSync ? 'var(--color-warning)' : 'var(--color-success)'}" />
-                            {:else}
-                              <span class="text-muted">—</span>
-                            {/if}
-                          </div>
-                        {/if}
-                        <div class="col-actions">
-                          {#if editingVar?.v === v}
-                            <Button variant="ghost" size="sm" class="row-action" aria-label="Save change" title="Save change" disabled={savingVar} onclick={saveEditVar}>
-                              {#if savingVar}<div class="spinner-sm"></div>{:else}<Save size={14} />{/if}
-                            </Button>
-                            <Button variant="ghost" size="sm" class="row-action" aria-label="Cancel edit" title="Cancel" onclick={() => (editingVar = null)}>
-                              <XCircle size={14} />
-                            </Button>
-                          {:else}
-                            <Button variant="ghost" size="sm" class="row-action" aria-label={`Edit ${v.name}`} title="Edit variable" onclick={() => startEditVar(v)}>
-                              <Pencil size={14} />
-                            </Button>
-                            <Button variant="ghost" size="sm" class="row-action danger" aria-label={`Delete ${v.name}`} title="Delete variable" onclick={() => confirmDeleteVar(v)}>
-                              <Trash2 size={14} />
-                            </Button>
-                          {/if}
-                        </div>
-                      </div>
-                    {/each}
-
-                    <div class="sg-add-row" role="button" tabindex="0" onclick={() => startAddVar(group.source_path)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startAddVar(group.source_path); } }}>
-                      <Plus size={14} /> Add another variable to {group.display_name}
-                    </div>
-                  </div>
-                {/if}
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
-    <!-- ══ PATH MANAGER ════════════════════════════════════════════════════ -->
-    {:else if activeTab === 'path'}
-      <div class="tab-section" style="display:flex; flex-direction:column; flex:1; min-height:0; padding: 0;">
-
-        <div style="display:flex; flex-direction:column; padding: 0; gap: 12px; flex: 1; min-height:0;">
-        {#if addPathForm}
-          <div class="card add-var-form">
-            <div class="form-title">Add PATH entry</div>
-            <div class="add-var-grid">
-              <label class="form-field">
-                <span>Directory</span>
-                <input type="text" bind:value={addPathForm.directory} placeholder="/usr/local/go/bin" class="mono-input" id="shell-path-dir" />
-              </label>
-              <label class="form-field">
-                <span>Append to</span>
-                <Select bind:value={addPathForm.profile_path}  id="shell-path-target">
-                  {#each profileFiles as f}
-                    <option value={f.path}>{f.display_name}</option>
-                  {/each}
-                </Select>
-              </label>
-            </div>
-            {#if addPathForm.directory}
-              <div class="preview-line">
-                Preview: <code>export PATH="$PATH:{addPathForm.directory}"</code>
-              </div>
-            {/if}
-            <div class="form-actions">
-              <Button variant="ghost" class="" onclick={() => (addPathForm = null)}>Cancel</Button>
-              <Button variant="primary" class="" onclick={addPathEntry} id="shell-save-path">
-                <Save size={13} /> Save
-              </Button>
-            </div>
-          </div>
-        {/if}
-
-        {#if pathLoading}
-          <div class="center-state"><div class="spinner"></div></div>
-        {:else if pathEntries.length === 0}
-          <div class="empty-state">$PATH is empty or could not be parsed</div>
-        {:else}
-          <div class="table-wrap module-content-scroll" style="margin:0; border:none; border-radius:12px; flex:1; min-height:0; border: 1px solid var(--color-border);">
-            <table use:tableFeatures>
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>Directory</th>
-                  <th>Source file</th>
-                  <th style="text-align:center">Exists</th>
-                  <th style="text-align:right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each pathEntries as entry, i}
-                  <tr class:path-missing={!entry.exists}>
-                    <td class="path-index">{i + 1}</td>
-                    <td>
-                      <div class="path-dir-row">
-                        <Folder size={13} style="flex-shrink:0;color:var(--color-text-muted)" />
-                        <code class="path-dir {!entry.exists ? 'text-error' : ''}">{entry.directory}</code>
-                        {#if !entry.exists}
-                          <AlertTriangle size={12} style="color:var(--color-error);flex-shrink:0" />
-                        {/if}
-                      </div>
-                    </td>
-                    <td>
-                      {#if entry.source_path}
-                        <span class="source-badge">{shortPath(entry.source_path)}</span>
-                      {:else}
-                        <span class="text-muted">—</span>
-                      {/if}
-                    </td>
-                    <td style="text-align:center">
-                      {#if entry.exists}
-                        <CheckCircle2 size={14} style="color:var(--color-success)" />
-                      {:else}
-                        <XCircle size={14} style="color:var(--color-error)" />
-                      {/if}
-                    </td>
-                    <td style="text-align:right">
-                      {#if entry.source_path}
-                        <Button variant="danger" size="sm" onclick={() => confirmRemovePath(entry)} id={`shell-rm-path-${i}`}>
-                          <Trash2 size={11} /> Remove
-                        </Button>
-                      {:else}
-                        <span class="text-muted text-xs">system</span>
-                      {/if}
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-          <div class="path-legend">
-            <XCircle size={12} style="color:var(--color-error)" /> Red = directory does not exist on disk
-          </div>
-          {/if}
-        </div><!-- module-content-scroll -->
-      </div><!-- tab-section -->
-
-    <!-- ══ PROFILE FILES ══════════════════════════════════════════════════ -->
-    {:else if activeTab === 'files'}
-      <div class="files-layout">
-        <!-- File list sidebar -->
-        <div class="files-sidebar">
-          <!-- Sidebar Header -->
-          <div class="files-sidebar-header">
-            <div class="sidebar-header-title">
-              <Folder size={13} style="color: var(--color-accent);" />
-              <span>Profile Scripts</span>
-            </div>
-            <button 
-              type="button"
-              class="sidebar-action-btn"
-              onclick={() => (showNewFileForm = !showNewFileForm)} 
-              title="Create custom script in /etc/profile.d/"
-            >
-              <Plus size={13} />
-            </button>
-          </div>
-
-          <!-- Quick File Filter -->
-          <div class="files-sidebar-filter">
-            <SearchBar 
-              bind:value={profileFileSearch} 
-              placeholder="Filter files…" 
-              style="width: 100%; margin: 0;" 
+        <div class="preview-filter-group">
+          {#if liveEnv.length > 0}
+            <SearchBar
+              bind:value={filterLive}
+              placeholder="Filter variables…"
+              style="width: 220px; flex: 0 1 220px; min-width: 160px; margin: 0"
             />
-          </div>
-
-          {#if showNewFileForm}
-            <div class="new-file-form">
-              <input type="text" bind:value={newProfileDName} placeholder="custom-vars.sh" id="shell-new-file-name" />
-              <Button variant="primary" size="sm" onclick={createProfileDFile} id="shell-create-file">Create</Button>
-              <Button variant="ghost" size="sm" onclick={() => (showNewFileForm = false)}>✕</Button>
-            </div>
-          {/if}
-
-          <!-- Scrollable File Tree Area -->
-          <div class="files-tree-scroll">
-            {#if filesLoading}
-              <div class="center-state"><div class="spinner-sm"></div></div>
-            {:else}
-              {#each [false, true] as isSystem}
-                {@const group = filteredProfileFiles.filter(f => f.is_system === isSystem)}
-                {#if group.length > 0}
-                  <div class="file-group-label">
-                    <span>{isSystem ? '/etc/profile.d/' : 'User Files'}</span>
-                    <span class="file-group-count">{group.length}</span>
-                  </div>
-                  {#each group as f}
-                    <button
-                      type="button"
-                      class="file-item"
-                      class:selected={selectedFile?.path === f.path}
-                      onclick={() => selectFile(f)}
-                      id={`shell-file-${f.path}`}
-                      title={f.path}
-                    >
-                      <FileCode size={13} class="file-icon" />
-                      <span class="file-item-name">{f.display_name}</span>
-                      <span class="file-item-lines">{f.line_count}L</span>
-                    </button>
-                  {/each}
-                {/if}
-              {/each}
-              {#if filteredProfileFiles.length === 0 && profileFileSearch}
-                <div class="no-files-found">
-                  <span>No matching files</span>
-                </div>
-              {/if}
-            {/if}
-          </div>
-
-          <!-- Pinned Clean Sidebar Footer -->
-          <div class="files-sidebar-footer">
-            <Button 
-              variant="secondary" 
-              size="sm" 
-              onclick={() => openBackupsVault('all')} 
-              id="shell-show-backups"
-              style="width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 7px 12px;"
-            >
-              <div style="display: flex; align-items: center; gap: 7px;">
-                <ArchiveRestore size={14} style="color: var(--color-accent);" />
-                <span style="font-size: 12px; font-weight: 600;">Backup Vault</span>
-              </div>
-              {#if backups.length > 0}
-                <span class="badge-count">{backups.length}</span>
-              {/if}
-            </Button>
-          </div>
-        </div>
-
-        <!-- Editor panel -->
-        <div class="files-editor">
-          {#if selectedFile}
-            <div class="editor-toolbar">
-              <span class="editor-filename">
-                <FileCode size={14} />{selectedFile.display_name}
-                {#if selectedFile.is_system}
-                  <span class="badge badge-warning" style="font-size:10px">pkexec</span>
-                {/if}
-              </span>
-              <div class="editor-tools">
-                <span class="text-muted text-xs">{selectedFile.last_modified}</span>
-                <Button 
-                  variant="ghost" 
-                  size="sm" 
-                  onclick={() => openBackupsVault(selectedFile?.path)} 
-                  title="View backup revisions for this file"
-                  style="display: flex; align-items: center; gap: 5px; font-size: 11px;"
-                >
-                  <ArchiveRestore size={12} />
-                  <span>Revisions</span>
-                </Button>
-                <Button variant="ghost" class=" btn-sm" onclick={() => (wordWrap = !wordWrap)} id="shell-word-wrap">
-                  Wrap: {wordWrap ? 'On' : 'Off'}
-                </Button>
-                <Button
-                  variant="primary" class=" btn-sm"
-                  onclick={saveFile}
-                  disabled={fileSaving || !hasFileChanges}
-                  id="shell-save-file"
-                >
-                  {#if fileSaving}<div class="spinner-sm"></div>{:else}<Save size={12} />{/if}
-                  Save
-                </Button>
-              </div>
-            </div>
-            {#if hasFileChanges}
-              <div class="unsaved-warning">
-                <AlertTriangle size={13} /> Unsaved changes — backup will be created automatically before writing
-              </div>
-            {/if}
-            {#if fileEditorLoading}
-              <div class="center-state"><div class="spinner"></div></div>
-            {:else}
-              <textarea
-                class="code-editor"
-                class:wrap={wordWrap}
-                bind:value={fileContent}
-                spellcheck={false}
-                id="shell-editor-textarea"
-              ></textarea>
-            {/if}
-          {:else}
-            <div class="editor-empty">
-              <EmptyState
-                icon={FileCode}
-                title="No Profile File Selected"
-                description="Select a user profile or /etc/profile.d/ system script from the sidebar to view, edit, or restore previous versions."
-              />
-            </div>
-          {/if}
-        </div>
-      </div>
-
-      <!-- Backup Vault SideDrawer -->
-      <SideDrawer bind:isOpen={showBackupsDrawer} title={showBackupsFor && showBackupsFor !== 'all' ? `Revisions: ${selectedFile?.display_name || 'File'}` : "Profile Backups Vault"} width="480px">
-        <div class="drawer-content-wrap">
-          <div class="drawer-top-toolbar">
-            <div style="flex:1;">
-              <SearchBar bind:value={backupSearch} placeholder="Search backup archives…" style="width: 100%; margin: 0;" />
-            </div>
-            <Button variant="ghost" size="sm" onclick={loadBackups} disabled={backupsLoading} title="Refresh backup snapshots">
-              <RefreshCw size={12} class={backupsLoading ? 'animate-spin-slow' : ''} />
-            </Button>
-          </div>
-
-          {#if showBackupsFor && showBackupsFor !== 'all'}
-            <div class="file-filter-badge-row">
-              <span class="text-muted text-xs">Filtered to:</span>
-              <code class="filter-code">{showBackupsFor}</code>
-              <Button variant="ghost" size="sm" onclick={() => (showBackupsFor = 'all')} style="padding: 2px 6px; font-size: 10px;">
-                Show All
-              </Button>
-            </div>
-          {/if}
-
-          {#if backupsLoading}
-            <div class="center-state" style="padding: 40px 0;"><div class="spinner-sm"></div></div>
-          {:else if filteredBackups.length === 0}
-            <div style="padding: 30px 10px;">
-              <EmptyState
-                icon={ArchiveRestore}
-                title={backupSearch ? "No matching backups" : "No backups available"}
-                description={backupSearch ? "Try adjusting your search terms." : "Every time you save modifications to shell scripts or profile files, an automated rollback snapshot is securely preserved here."}
-              />
-            </div>
-          {:else}
-            <div class="backups-card-list">
-              {#each filteredBackups as bk}
-                <div class="backup-vault-card">
-                  <div class="backup-vault-card-header">
-                    <div class="backup-vault-name">
-                      <FileCode size={13} style="color: var(--color-accent);" />
-                      <span>{bk.filename}</span>
-                    </div>
-                    <span class="backup-vault-time">{bk.timestamp}</span>
-                  </div>
-                  <div class="backup-vault-target">
-                    <span class="text-muted">Target:</span>
-                    <code>{bk.original_path}</code>
-                  </div>
-                  <div class="backup-vault-actions">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onclick={() => confirmRestoreBackup(bk)}
-                      id={`shell-restore-${bk.filename}`}
-                      style="display: flex; align-items: center; gap: 5px; font-size: 11px; padding: 4px 10px;"
-                    >
-                      <ArchiveRestore size={12} />
-                      Restore Snapshot
-                    </Button>
-                  </div>
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </div>
-      </SideDrawer>
-
-    <!-- ══ LIVE PREVIEW ════════════════════════════════════════════════════ -->
-    {:else if activeTab === 'preview'}
-      <div class="tab-section" style="display:flex; flex-direction:column; flex:1; min-height:0; padding: 0;">
-
-
-        {#if liveEnv.length > 0}
-          <div class="preview-toolbar">
-            <SearchBar bind:value={filterLive} placeholder="Filter variables…" style="flex:1; margin:0" />
-            
             <div class="toggle-label-row">
               <Toggle
                 checked={showOnlyUnsynced}
@@ -1212,74 +768,100 @@
               <span>Show out-of-sync only</span>
             </div>
             <span class="preview-count">{filteredLiveEnv.length} / {liveEnv.length} vars</span>
-          </div>
+          {/if}
+        </div>
+        <div class="preview-source-actions">
+          <span class="text-muted text-xs">Source:</span>
+          <Select bind:value={selectedSourceFile} size="sm" style="width: 150px;">
+            <option value="">Select file…</option>
+            {#each profileFiles as f}
+              <option value={f.path}>{f.display_name}</option>
+            {/each}
+          </Select>
+          <Button variant="outline" size="sm" disabled={!selectedSourceFile} onclick={() => { const f = profileFiles.find(pf => pf.path === selectedSourceFile); if(f) sourceFile(f); }}>
+            Source
+          </Button>
+          <Button variant="primary" size="sm" onclick={loadLiveEnv} disabled={previewLoading} id="shell-load-env">
+            {#if previewLoading}<div class="spinner-sm"></div>{:else}<RefreshCw size={13} />{/if}
+            Preview env
+          </Button>
+        </div>
+      {/if}
+    </div>
+  </div>
 
+  <div class="tab-content">
 
-
-          <!-- Diff table -->
-          <div class="table-wrap module-content-scroll" style="flex: 1; min-height: 0; margin-top: 16px;">
-            <table use:tableFeatures>
-              <thead>
-                <tr>
-                  <th>Variable</th>
-                  <th>Live value (login shell)</th>
-                  <th>Defined value (file)</th>
-                  <th style="text-align:center">In sync</th>
-                  <th>Source</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each filteredLiveEnv as v}
-                  <tr class:row-unsynced={!v.in_sync}>
-                    <td><code class="var-name">{v.name}</code></td>
-                    <td><span class="var-value">{v.live_value || '(empty)'}</span></td>
-                    <td>
-                      {#if v.defined_value !== null}
-                        <span class="var-value {!v.in_sync ? 'text-warn' : ''}">{v.defined_value}</span>
-                      {:else}
-                        <span class="text-muted">not in files</span>
-                      {/if}
-                    </td>
-                    <td style="text-align:center">
-                      {#if v.defined_value === null}
-                        <span class="text-muted">—</span>
-                      {:else if v.in_sync}
-                        <CheckCircle2 size={14} style="color:var(--color-success)" />
-                      {:else}
-                        <AlertTriangle size={14} style="color:var(--color-warning)" />
-                      {/if}
-                    </td>
-                    <td>
-                      {#if v.source_path}
-                        <span class="source-badge">{shortPath(v.source_path)}</span>
-                      {:else}
-                        <span class="text-muted">—</span>
-                      {/if}
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        {:else if !previewLoading}
-          <EmptyState
-            icon={Eye}
-            title="No environment loaded"
-            description="Load your login shell environment to compare the values defined in your profile files with what the shell actually resolves."
-            actionLabel="Preview env"
-            actionIcon={RefreshCw}
-            onAction={loadLiveEnv}
-          />
-        {:else}
-          <div class="center-state"><div class="spinner"></div> Running your login shell…</div>
-        {/if}
-      </div>
+    <!-- ══ VARIABLES ══════════════════════════════════════════════════════ -->
+    {#if activeTab === 'variables'}
+<ShellVariablesTab
+bind:addVarForm
+bind:showAddVarDrawer
+{confirmDeleteVar}
+{conflictMap}
+bind:editingVar
+{filteredGroups}
+{isGroupExpanded}
+{liveValuesMap}
+{profileFiles}
+{saveEditVar}
+{saveVar}
+{savingVar}
+{showLiveValues}
+{startAddVar}
+{startEditVar}
+{toggleGroup}
+{varsLoading}
+/>{:else if activeTab === 'path'}
+<ShellPathTab
+{addPathEntry}
+bind:addPathForm
+bind:showAddPathDrawer
+{confirmRemovePath}
+{pathEntries}
+{pathLoading}
+{profileFiles}
+{shortPath}
+/>{:else if activeTab === 'files'}
+<ShellProfileFilesTab
+bind:backupSearch
+{backups}
+{backupsLoading}
+{confirmRestoreBackup}
+{createProfileDFile}
+bind:fileContent
+{fileEditorLoading}
+{fileSaving}
+{filesLoading}
+{filteredBackups}
+{filteredProfileFiles}
+{hasFileChanges}
+{loadBackups}
+bind:newProfileDName
+{openBackupsVault}
+bind:profileFileSearch
+{saveFile}
+{selectFile}
+{selectedFile}
+bind:showBackupsDrawer
+bind:showBackupsFor
+bind:showNewFileForm
+bind:wordWrap
+/>{:else if activeTab === 'preview'}
+<ShellPreviewTab
+{filteredLiveEnv}
+{liveEnv}
+{loadLiveEnv}
+{previewLoading}
+{shortPath}
+/>
     {/if}
 
   </div><!-- end tab-content -->
 </div>
 
-<style>/* ─── Tab bar ─────────────────────────────────────────────────────── */ :global(.tab-btn) {
+<style>
+:global(.tab-btn) {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -1295,226 +877,34 @@
     transition: all 0.2s ease;
     white-space: nowrap;
     margin-bottom: -1px;
-  }:global(.tab-btn:hover) { color: var(--color-text-primary); }:global(.tab-btn.active) { color: var(--color-accent-soft); border-bottom-color: var(--color-accent); }.tab-content { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }.tab-section { padding: 16px; display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }/* ─── Spinners ────────────────────────────────────────────────────── */ .spinner {
-    width: 22px; height: 22px;
-    border: 2px solid rgba(255,255,255,0.1);
-    border-top-color: var(--color-accent);
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
-  }.spinner-sm {
-    width: 13px; height: 13px;
-    border: 2px solid rgba(255,255,255,0.1);
-    border-top-color: var(--color-accent);
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
+  }
+:global(.tab-btn:hover) { color: var(--color-text-primary); }
+:global(.tab-btn.active) { color: var(--color-accent-soft); border-bottom-color: var(--color-accent); }
+.tab-content { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
+.tab-actions.preview-actions { justify-content: space-between; flex-wrap: wrap; row-gap: 8px; }
+.preview-filter-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+.preview-source-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
     flex-shrink: 0;
-  }.center-state {
-    display: flex; align-items: center; justify-content: center;
-    gap: 10px; padding: 48px; color: var(--color-text-muted);
-  }.empty-state {
-    padding: 40px; text-align: center; color: var(--color-text-muted);
-    display: flex; flex-direction: column; align-items: center; gap: 12px;
-    font-size: 13px;
-  }/* ─── Section header ─────────────────────────────────────────────── *//* ─── Variable groups ────────────────────────────────────────────── */:global(.group-add-btn) { flex-shrink: 0; padding: 4px 8px; }:global(.ml-auto) { margin-left: auto; }/* ─── Variable table cells ───────────────────────────────────────── */ .var-name {
-    font-family: var(--font-mono); font-size: 12px;
-    color: var(--color-accent-soft); font-weight: 600;
-  }.var-value {
-    font-family: var(--font-mono); font-size: 12px;
-    color: var(--color-text-secondary);
-    word-break: break-all;
-  }.source-badge {
-    display: inline-block;
-    font-size: 10px;
-    color: var(--color-text-muted);
-    font-family: var(--font-mono);
-    padding: 1px 5px;
-    background: rgba(255,255,255,0.04);
-    border-radius: 4px;
-    margin-left: 6px;
-  }:global(.out-of-sync) { background: rgba(245,158,11,0.05); }.row-unsynced { background: rgba(245,158,11,0.06); }.text-warn { color: var(--color-warning) !important; }.text-muted { color: var(--color-text-muted) !important; }.text-xs { font-size: 11px; }:global(.icon-ok) { color: var(--color-success); flex-shrink: 0; }.mono-input { font-family: var(--font-mono); font-size: 13px; }/* ─── Add var form ───────────────────────────────────────────────── */ .add-var-form { margin-bottom: 8px; }.form-title { font-size: 13px; font-weight: 600; margin-bottom: 12px; color: var(--color-text-primary); }.add-var-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-    margin-bottom: 12px;
-  }.form-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-secondary); }.form-field.form-full { grid-column: 1 / -1; }.form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }.preview-line {
-    padding: 8px 12px;
-    background: rgba(0,0,0,0.2);
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    font-size: 12px;
-    color: var(--color-text-muted);
-    margin-top: 4px;
-  }.preview-line code { color: var(--color-accent-soft); font-family: var(--font-mono); }/* ─── PATH tab ───────────────────────────────────────────────────── */ .path-index { color: var(--color-text-muted); font-size: 11px; width: 30px; }.path-dir-row { display: flex; align-items: center; gap: 8px; }.path-dir { font-family: var(--font-mono); font-size: 12px; color: var(--color-text-primary); }.path-missing td { opacity: 0.75; }.path-legend { font-size: 11px; color: var(--color-text-muted); display: flex; align-items: center; gap: 5px; }/* ─── Files tab ──────────────────────────────────────────────────── */ .files-layout { display: flex; height: 100%; overflow: hidden; }.files-sidebar {
-    width: 250px; min-width: 250px;
-    border-right: 1px solid var(--color-border);
-    display: flex; flex-direction: column;
-    height: 100%;
-    background: var(--color-bg-card);
-  }.files-sidebar-header {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 12px;
-    font-size: 11px; font-weight: 700;
-    text-transform: uppercase; letter-spacing: 0.06em;
-    color: var(--color-text-primary);
-    border-bottom: 1px solid var(--color-border);
-    background: var(--color-bg-surface);
-  }.sidebar-header-title {
-    display: flex; align-items: center; gap: 6px;
-  }.sidebar-action-btn {
-    display: flex; align-items: center; justify-content: center;
-    width: 22px; height: 22px;
-    border: 1px solid var(--color-border);
-    border-radius: 5px;
-    background: transparent;
-    color: var(--color-text-secondary);
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }.sidebar-action-btn:hover {
-    border-color: var(--color-accent);
-    color: var(--color-accent);
-    background: var(--color-accent-muted);
-  }.files-sidebar-filter {
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--color-border);
-    background: var(--color-bg-surface);
-  }.new-file-form {
-    display: flex; gap: 6px; padding: 8px 10px; align-items: center;
-    border-bottom: 1px solid var(--color-border);
-    background: var(--color-bg-surface);
-  }.new-file-form input { flex: 1; padding: 4px 8px; font-size: 11px; }.files-tree-scroll {
-    flex: 1; min-height: 0;
-    overflow-y: auto;
-    padding: 4px 0;
-  }.file-group-label {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 12px 4px;
-    font-size: 10px; font-weight: 700; letter-spacing: 0.08em;
-    text-transform: uppercase; color: var(--color-text-muted);
-  }.file-group-count {
-    font-size: 9.5px; opacity: 0.7;
-  }.file-item {
-    display: flex; align-items: center; gap: 7px;
-    padding: 6px 12px;
-    border: none; background: transparent;
-    color: var(--color-text-secondary);
-    font-size: 12px; font-family: var(--font-mono);
-    cursor: pointer; text-align: left;
-    transition: all 0.15s ease;
-    width: 100%;
-    box-sizing: border-box;
-    border-left: 2px solid transparent;
-  }.file-item:hover { background: var(--color-bg-hover); color: var(--color-text-primary); }.file-item.selected {
-    background: var(--color-accent-muted);
-    color: var(--color-accent);
-    border-left-color: var(--color-accent);
-    font-weight: 600;
-  }.file-item-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.file-item-lines {
-    font-size: 10px; color: var(--color-text-muted); flex-shrink: 0;
-    background: rgba(255, 255, 255, 0.05);
-    padding: 1px 5px; border-radius: 4px;
-  }:global(html.light-mode) .file-item-lines {
-    background: #E2E8F0;
-  }.no-files-found {
-    padding: 20px 12px;
-    text-align: center;
-    font-size: 11px;
-    color: var(--color-text-muted);
-  }.files-sidebar-footer {
-    padding: 8px 10px;
-    border-top: 1px solid var(--color-border);
-    background: var(--color-bg-surface);
-    flex-shrink: 0;
-  }.badge-count {
-    background: var(--color-accent-muted);
-    color: var(--color-accent);
-    border: 1px solid var(--color-accent-glow);
-    font-size: 10px;
-    font-weight: 700;
-    padding: 1px 6px;
-    border-radius: 10px;
-  }.files-editor { flex: 1; display: flex; flex-direction: column; overflow: hidden; }.editor-toolbar {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 14px; border-bottom: 1px solid var(--color-border);
-    flex-shrink: 0; gap: 12px;
-    background: var(--color-bg-card);
-  }.editor-tools { display: flex; gap: 8px; align-items: center; }.editor-filename {
-    display: flex; align-items: center; gap: 6px;
-    font-family: var(--font-mono); font-size: 13px;
-    color: var(--color-text-primary); font-weight: 600;
-  }.unsaved-warning {
-    display: flex; align-items: center; gap: 6px;
-    padding: 6px 14px;
-    background: var(--color-warning-muted); color: var(--color-warning);
-    font-size: 12px; border-bottom: 1px solid rgba(245,158,11,0.2);
-    flex-shrink: 0;
-  }.editor-empty {
-    flex: 1; display: flex; flex-direction: column;
-    align-items: center; justify-content: center;
-    padding: 40px;
-  }.code-editor {
-    flex: 1; resize: none; border: none; outline: none;
-    background: rgba(0,0,0,0.25);
-    color: var(--color-text-primary);
-    font-family: var(--font-mono); font-size: 13px; line-height: 1.6;
-    padding: 16px; overflow-y: auto;
-    white-space: pre;
-  }:global(html.light-mode) .code-editor {
-    background: #FFFFFF;
-  }.code-editor.wrap { white-space: pre-wrap; word-break: break-all; }/* ─── Backups Vault Drawer ────────────────────────────────────────── */ .drawer-content-wrap {
-    display: flex; flex-direction: column; height: 100%; gap: 12px;
-  }.drawer-top-toolbar {
-    display: flex; align-items: center; gap: 8px;
-  }.file-filter-badge-row {
-    display: flex; align-items: center; gap: 6px;
-    background: var(--color-bg-input);
-    padding: 4px 10px; border-radius: 6px;
-    border: 1px solid var(--color-border);
-    font-size: 11px;
-  }.filter-code {
-    color: var(--color-accent);
-    font-family: var(--font-mono);
-    font-size: 11px;
-  }.backups-card-list {
-    display: flex; flex-direction: column; gap: 8px;
-    overflow-y: auto; flex: 1; min-height: 0;
-    padding-right: 4px;
-  }.backup-vault-card {
-    display: flex; flex-direction: column; gap: 6px;
-    padding: 10px 12px;
-    background: var(--color-bg-card);
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    transition: all 0.15s ease;
-  }.backup-vault-card:hover {
-    border-color: var(--color-accent);
-    background: var(--color-bg-hover);
-  }.backup-vault-card-header {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 8px;
-  }.backup-vault-name {
-    display: flex; align-items: center; gap: 6px;
-    font-family: var(--font-mono); font-size: 11.5px;
-    font-weight: 600; color: var(--color-text-primary);
-  }.backup-vault-time {
-    font-size: 10.5px; color: var(--color-text-muted);
-  }.backup-vault-target {
-    font-size: 11px; color: var(--color-text-muted);
-    word-break: break-all;
-  }.backup-vault-target code {
-    font-family: var(--font-mono); font-size: 10.5px;
-    color: var(--color-text-secondary); margin-left: 4px;
-  }.backup-vault-actions {
-    display: flex; justify-content: flex-end; margin-top: 4px;
-  }/* ─── Preview tab ────────────────────────────────────────────────── */ .preview-toolbar {
-    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  }.toggle-label-row {
+  }
+.toggle-label-row {
     display: flex; align-items: center; gap: 8px;
     padding: 6px 11px;
     border-radius: 8px;
     background: var(--color-bg-raised);
     font-size: 11.5px; color: var(--color-text-secondary);
     white-space: nowrap;
-  }.preview-count {
+  }
+.preview-count {
     padding: 6px 11px;
     border-radius: 8px;
     background: var(--color-bg-raised);
@@ -1522,9 +912,18 @@
     font-size: 10.5px; color: var(--color-text-muted);
     white-space: nowrap;
   }
-
-  /* ─── Variable summary strip ─────────────────────────────────────── */
-  .var-summary {
+.spinner-sm {
+    width: 13px; height: 13px;
+    border: 2px solid rgba(255,255,255,0.1);
+    border-top-color: var(--color-accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+:global(.group-add-btn) { flex-shrink: 0; padding: 4px 8px; }
+:global(.ml-auto) { margin-left: auto; }
+:global(.out-of-sync) { background: rgba(245,158,11,0.05); }
+:global(.icon-ok) { color: var(--color-success); flex-shrink: 0; }
+.var-summary {
     display: inline-flex;
     align-items: center;
     height: 30px;
@@ -1534,32 +933,42 @@
     border: 1px solid var(--color-border-subtle);
     flex-shrink: 0;
   }
-  .summary-stat {
+.summary-stat {
     display: inline-flex;
     align-items: center;
     gap: 5px;
     padding: 0 8px;
+    height: 26px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    font-family: var(--font-sans);
     font-size: 11px;
     color: var(--color-text-muted);
     white-space: nowrap;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
   }
-  .summary-stat :global(svg) { color: var(--color-text-muted); }
-  .summary-stat strong {
+.summary-stat:hover { background: var(--color-bg-hover); color: var(--color-text-primary); }
+.summary-stat:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.summary-stat.active { background: color-mix(in srgb, var(--color-accent) 12%, transparent); color: var(--color-accent); }
+.summary-stat.active :global(svg), .summary-stat.active strong { color: var(--color-accent); }
+.summary-stat :global(svg) { color: var(--color-text-muted); }
+.summary-stat strong {
     font-family: var(--font-mono);
     font-size: 12px;
     color: var(--color-text-primary);
   }
-  .summary-stat.warn { color: var(--color-warning); }
-  .summary-stat.warn :global(svg) { color: var(--color-warning); }
-  .summary-stat.warn strong { color: var(--color-warning); }
-  .summary-divider {
+.summary-stat.warn { color: var(--color-warning); }
+.summary-stat.warn :global(svg) { color: var(--color-warning); }
+.summary-stat.warn strong { color: var(--color-warning); }
+.summary-stat.warn.active { background: color-mix(in srgb, var(--color-warning) 12%, transparent); color: var(--color-warning); }
+.summary-divider {
     width: 1px;
     height: 14px;
     background: var(--color-border);
   }
-
-  /* ─── AI assistant ───────────────────────────────────────────────── */
-  .ai-card {
+.ai-card {
     display: flex; flex-direction: column; gap: 10px;
     padding: 12px 14px;
     background: var(--color-bg-card);
@@ -1567,169 +976,48 @@
     border-radius: 12px;
     flex-shrink: 0;
   }
-  .ai-head {
+.ai-head {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
   }
-  .ai-title {
+.ai-title {
     display: flex; align-items: center; gap: 8px;
     font-size: 12.5px; font-weight: 650; color: var(--color-text-primary);
     min-width: 0;
   }
-  .ai-title :global(svg) { color: var(--color-accent); }
-  .ai-close {
+.ai-title :global(svg) { color: var(--color-accent); }
+.ai-close {
     display: grid; place-items: center;
     width: 24px; height: 24px;
     border: none; border-radius: 6px;
     background: transparent; color: var(--color-text-muted);
     cursor: pointer;
   }
-  .ai-close:hover { background: var(--color-bg-hover); color: var(--color-text-primary); }
-  .ai-row { display: flex; align-items: center; gap: 8px; }
-  .ai-input { flex: 1; min-width: 0; height: 34px; font-size: 12px; }
-  .ai-result {
+.ai-close:hover { background: var(--color-bg-hover); color: var(--color-text-primary); }
+.ai-row { display: flex; align-items: center; gap: 8px; }
+.ai-input { flex: 1; min-width: 0; height: 34px; font-size: 12px; }
+.ai-result {
     display: flex; flex-direction: column; gap: 8px;
     padding: 10px 12px;
     border: 1px solid var(--color-border-subtle);
     border-radius: 9px;
     background: var(--color-bg-input);
   }
-  .ai-result-head {
+.ai-result-head {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     font-size: 10.5px; font-weight: 600;
     letter-spacing: 0.04em; text-transform: uppercase;
     color: var(--color-text-muted);
   }
-  .ai-command {
+.ai-command {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     font-family: var(--font-mono); font-size: 12px;
     color: var(--color-accent);
     overflow-wrap: anywhere;
   }
-  .ai-command code { overflow-wrap: anywhere; }
-  .ai-explain {
+.ai-command code { overflow-wrap: anywhere; }
+.ai-explain {
     margin: 0;
     font-size: 11.5px; line-height: 1.45;
     color: var(--color-text-secondary);
-  }/* ─── ShellEnv Custom Design ────────────────────────────── */.shell-groups-list {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    padding-bottom: 24px;
-  }/* Elevation ladder: page canvas (bg-base) → body (bg-card) → title band (bg-raised) */ .shell-group-card {
-    background: var(--color-bg-card);
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
-    overflow: hidden;
-    flex-shrink: 0;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-  }/* Header is a distinct raised band so it reads as the TITLE, not as content */ .sg-header {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 10px 16px;
-    cursor: pointer;
-    background: var(--color-bg-raised);
-    border-bottom: 1px solid var(--color-border);
-    transition: background 0.2s;
-  }/* Collapsed: the header is also the card's bottom edge — no inner rule */ .sg-header[aria-expanded="false"] {
-    border-bottom: none;
-  }.sg-header:hover {
-    background: var(--color-bg-hover);
-  }.sg-header:focus-visible {
-    outline: 2px solid var(--color-accent);
-    outline-offset: -2px;
-  }.sg-chevron {
-    display: grid;
-    place-items: center;
-    color: var(--color-text-muted);
-    transition: color 0.15s;
-    flex-shrink: 0;
-  }.sg-chevron.expanded {
-    color: var(--color-accent);
-  }/* Accent chip anchors the eye on the title row (amber for system files) */ .sg-icon-chip {
-    display: grid;
-    place-items: center;
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-    background: var(--color-module-icon-bg);
-    border: 1px solid var(--color-module-icon-border);
-    color: var(--color-accent);
-    flex-shrink: 0;
-  }.sg-icon-chip.system {
-    background: var(--color-warning-muted);
-    border-color: rgba(245, 158, 11, 0.25);
-    color: var(--color-warning);
-  }.sg-name {
-    font-family: var(--font-mono);
-    font-weight: 700;
-    font-size: 14px;
-    color: var(--color-text-primary);
-  }.sg-badges {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }.user-badge {
-    background: var(--color-bg-base);
-    border: 1px solid var(--color-border);
-    color: var(--color-text-secondary);
-    padding: 4px 12px;
-    border-radius: 12px;
-    font-size: 11px;
-    font-weight: 600;
-  }.var-count {
-    font-size: 12px;
-    color: var(--color-text-muted);
-  }
-  /* the raised header's own bottom rule already separates title from content */
-  .sg-table-header {
-    display: flex;
-    padding: 10px 20px;
-    background: var(--color-bg-base);
-    border-bottom: 1px solid var(--color-border);
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--color-text-muted);
-    letter-spacing: 0.05em;
-  }.sg-row {
-    display: flex;
-    align-items: center;
-    padding: 10px 20px;
-    border-bottom: 1px solid var(--color-border);
-  }.sg-row:last-child {
-    border-bottom: none;
-  }.col-name { width: 250px; min-width: 0; flex-shrink: 0; font-family: var(--font-mono); font-weight: 600; color: var(--color-text-primary); font-size: 13px; }.name-line { display: flex; align-items: center; gap: 6px; min-width: 0; }.var-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.var-source { display: block; margin-top: 1px; font-family: var(--font-mono); font-size: 10px; font-weight: 500; color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.col-value { flex: 1; padding-right: 20px; min-width: 0; }.col-actions { width: 84px; flex-shrink: 0; display: flex; justify-content: flex-end; gap: 4px; }.col-actions :global(.row-action) { width: 30px; height: 30px; min-width: 30px; padding: 0; background: var(--color-bg-raised); border: 1px solid var(--color-border-subtle); color: var(--color-text-secondary); }.col-actions :global(.row-action:hover:not(:disabled)) { background: var(--color-bg-hover); border-color: var(--color-border); color: var(--color-text-primary); }.col-actions :global(.row-action.danger:hover:not(:disabled)) { background: var(--color-error-muted); color: var(--color-error); }.sg-input {
-    width: 100%;
-    background: var(--color-bg-base);
-    border: 1px solid var(--color-border);
-    border-radius: 6px;
-    padding: 8px 12px;
-    color: var(--color-text-primary);
-    font-family: var(--font-mono);
-    font-size: 13px;
-    outline: none;
-    transition: all 0.2s;
-  }.sg-input:focus, .sg-input:not([readonly]) {
-    border-color: var(--color-accent);
-    color: var(--color-text-primary);
-    background: var(--color-bg-surface);
-  }.sg-add-row {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
-    padding: 14px 20px;
-    color: var(--color-text-secondary);
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: color 0.2s;
-  }.sg-add-row:hover {
-    color: var(--color-accent);
-  }  .user-badge.system-badge {
-    background: var(--color-warning-muted);
-    border-color: color-mix(in srgb, var(--color-warning) 30%, transparent);
-    color: var(--color-warning);
   }
 </style>

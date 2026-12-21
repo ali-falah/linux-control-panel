@@ -20,6 +20,8 @@
   } from '@lucide/svelte';
   import AiSecurityAdvisorModal from '../components/AiSecurityAdvisorModal.svelte';
   import { aiStore, getHardcodedFix } from '../stores/aiStore.svelte.ts';
+  import SecurityScoreOverview from './security-auditor/SecurityScoreOverview.svelte';
+  import SecurityFindings from './security-auditor/SecurityFindings.svelte';
 
   // ── Types ──────────────────────────────────────────────────────────────────
   interface SecurityFinding {
@@ -151,17 +153,6 @@
       const raw = localStorage.getItem(MUTED_KEY);
       if (raw) mutedIds = JSON.parse(raw);
     } catch { mutedIds = []; }
-  }
-
-  function toggleMute(id: string) {
-    if (mutedIds.includes(id)) {
-      mutedIds = mutedIds.filter(i => i !== id);
-      uiStore.addToast(`Finding restored to active checks.`, 'info');
-    } else {
-      mutedIds = [...mutedIds, id];
-      uiStore.addToast(`Finding muted and excluded from penalty score.`, 'success');
-    }
-    try { localStorage.setItem(MUTED_KEY, JSON.stringify(mutedIds)); } catch {}
   }
 
   // Effective score taking weighted category scores and muted items into account
@@ -767,7 +758,23 @@
 <head>
   <meta charset="utf-8"/>
   <title>Linux Security Audit Report - ${dateStr}</title>
-  <style>body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; padding: 40px; margin: 0; }.container { max-width: 900px; margin: 0 auto; background: #1e293b; border-radius: 12px; padding: 32px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }:global(.header) { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #334155; padding-bottom: 20px; margin-bottom: 24px; }.score-badge { font-size: 24px; font-weight: bold; padding: 8px 20px; border-radius: 30px; background: var(--color-accent-muted); color: var(--color-accent); border: 1px solid var(--color-accent); }.finding-card { background: #0f172a; border-radius: 8px; padding: 16px; margin-bottom: 12px; border-left: 4px solid #94a3b8; }.finding-card.Critical { border-left-color: #ef4444; }.finding-card.Warning { border-left-color: #f59e0b; }.finding-card.Good { border-left-color: #10b981; }.title { font-weight: bold; font-size: 16px; margin-bottom: 6px; display: flex; justify-content: space-between; }.badge { font-size: 11px; padding: 2px 8px; border-radius: 4px; text-transform: uppercase; font-weight: bold; }.badge.Critical { background: rgba(239, 68, 68, 0.2); color: #ef4444; }.badge.Warning { background: rgba(245, 158, 11, 0.2); color: #f59e0b; }.badge.Good { background: rgba(16, 185, 129, 0.2); color: #10b981; }.desc { color: #cbd5e1; font-size: 13px; margin-bottom: 8px; }.remediation { background: var(--color-accent-muted); border-radius: 6px; padding: 10px; font-size: 12px; color: var(--color-accent); font-family: monospace; }</style>
+  <style>
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; padding: 40px; margin: 0; }
+.container { max-width: 900px; margin: 0 auto; background: #1e293b; border-radius: 12px; padding: 32px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
+:global(.header) { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #334155; padding-bottom: 20px; margin-bottom: 24px; }
+.score-badge { font-size: 24px; font-weight: bold; padding: 8px 20px; border-radius: 30px; background: var(--color-accent-muted); color: var(--color-accent); border: 1px solid var(--color-accent); }
+.finding-card { background: #0f172a; border-radius: 8px; padding: 16px; margin-bottom: 12px; border-left: 4px solid #94a3b8; }
+.finding-card.Critical { border-left-color: #ef4444; }
+.finding-card.Warning { border-left-color: #f59e0b; }
+.finding-card.Good { border-left-color: #10b981; }
+.title { font-weight: bold; font-size: 16px; margin-bottom: 6px; display: flex; justify-content: space-between; }
+.badge { font-size: 11px; padding: 2px 8px; border-radius: 4px; text-transform: uppercase; font-weight: bold; }
+.badge.Critical { background: rgba(239, 68, 68, 0.2); color: #ef4444; }
+.badge.Warning { background: rgba(245, 158, 11, 0.2); color: #f59e0b; }
+.badge.Good { background: rgba(16, 185, 129, 0.2); color: #10b981; }
+.desc { color: #cbd5e1; font-size: 13px; margin-bottom: 8px; }
+.remediation { background: var(--color-accent-muted); border-radius: 6px; padding: 10px; font-size: 12px; color: var(--color-accent); font-family: monospace; }
+</style>
 </head>
 <body>
   <div class="container">
@@ -829,8 +836,9 @@
   onMount(() => {
     if (aiStore.autoCheckOllama) aiStore.checkOllamaStatus();
   });
-</script>
 
+
+</script>
 <!-- ── Markup ──────────────────────────────────────────────────────────────── -->
 <div class="module-page security-auditor">
   <PageHeader title="Security Auditor" subtitle="System Hardening &amp; Security Audit">
@@ -865,399 +873,42 @@
       </div>
     {:else if report}
 
-      <!-- ── Top Row: Score + Category Breakdown ── -->
-      <div class="top-row">
+<SecurityScoreOverview
+bind:activeCategory
+bind:activeSeverity
+bind:activeView
+{criticalCount}
+{effectiveScore}
+{getCategoryIcon}
+{getScoreColor}
+{getScoreLabel}
+{mutedIds}
+{report}
+{scoreHistory}
+{sparklinePath}
+/>
 
-        <!-- Compact Redesigned Score Card -->
-        <div class="score-card glass-panel">
-          <div class="score-card-header">
-            <h3>Security Score</h3>
-            <span class="verdict-tag" style="background: {getScoreColor(effectiveScore)}18; color: {getScoreColor(effectiveScore)}; border: 1px solid {getScoreColor(effectiveScore)}40;">
-              {getScoreLabel(effectiveScore)}
-            </span>
-          </div>
-
-          <div class="score-card-body">
-            <!-- Compact Ring Gauge -->
-            <div class="score-gauge-compact" style="--score-color: {getScoreColor(effectiveScore)}">
-              <svg viewBox="0 0 100 100" class="gauge-svg">
-                <circle class="gauge-bg" cx="50" cy="50" r="40"></circle>
-                <circle class="gauge-fill" cx="50" cy="50" r="40"
-                  style="stroke-dasharray: {effectiveScore * 2.513} 251.3;"></circle>
-              </svg>
-              <div class="score-text-compact">{effectiveScore}<span class="pct">%</span></div>
-            </div>
-
-            <div class="score-info-wrap">
-              {#if criticalCount > 0}
-                <div class="critical-alert-compact">
-                  <ShieldAlert size={13} />
-                  <span>{criticalCount} Critical issue{criticalCount > 1 ? 's' : ''}</span>
-                </div>
-              {:else}
-                <div class="clean-alert-compact">
-                  <ShieldCheck size={13} />
-                  <span>No Critical Vulnerabilities</span>
-                </div>
-              {/if}
-
-              <!-- Sparkline history -->
-              {#if scoreHistory.length >= 2}
-                <div class="sparkline-wrap-compact">
-                  <span class="sparkline-label">History</span>
-                  <svg class="sparkline" viewBox="0 0 110 26" preserveAspectRatio="none">
-                    <path d={sparklinePath(scoreHistory)} class="sparkline-path" />
-                    {#if scoreHistory.length > 0}
-                      {@const lastX = 2 + ((scoreHistory.length - 1) / (scoreHistory.length - 1)) * 106}
-                      {@const minV = Math.min(...scoreHistory)}
-                      {@const range = Math.max(Math.max(...scoreHistory) - minV, 10)}
-                      {@const lastY = 26 - 2 - ((scoreHistory[scoreHistory.length - 1] - minV) / range) * 22}
-                      <circle cx={lastX} cy={lastY} r="2" fill={getScoreColor(report.score)} />
-                    {/if}
-                  </svg>
-                </div>
-              {/if}
-            </div>
-          </div>
-
-          <div class="issue-stats-compact">
-            <button
-              type="button"
-              onclick={() => activeSeverity = activeSeverity === 'Critical' ? 'all' : 'Critical'}
-              class="stat-pill critical clickable"
-              class:active={activeSeverity === 'Critical'}
-              aria-pressed={activeSeverity === 'Critical'}
-            >
-              <XCircle size={11} />
-              {report.findings.filter(f => f.severity === 'Critical' && !f.is_resolved).length} Critical
-            </button>
-            <button
-              type="button"
-              onclick={() => activeSeverity = activeSeverity === 'Warning' ? 'all' : 'Warning'}
-              class="stat-pill warning clickable"
-              class:active={activeSeverity === 'Warning'}
-              aria-pressed={activeSeverity === 'Warning'}
-            >
-              <AlertTriangle size={11} />
-              {report.findings.filter(f => f.severity === 'Warning' && !f.is_resolved).length} Warnings
-            </button>
-            <button
-              type="button"
-              onclick={() => activeSeverity = activeSeverity === 'Good' ? 'all' : 'Good'}
-              class="stat-pill good clickable"
-              class:active={activeSeverity === 'Good'}
-              aria-pressed={activeSeverity === 'Good'}
-            >
-              <CheckCircle2 size={11} />
-              {report.findings.filter(f => f.is_resolved).length} Passed
-            </button>
-            {#if mutedIds.length > 0}
-              <button
-                type="button"
-                onclick={() => { activeView = activeView === 'muted' ? 'all' : 'muted'; activeSeverity = 'all'; activeCategory = 'all'; }}
-                class="stat-pill muted clickable"
-                class:active={activeView === 'muted'}
-                aria-pressed={activeView === 'muted'}
-                title="Score excludes these {mutedIds.length} finding{mutedIds.length !== 1 ? 's' : ''}"
-              >
-                <EyeOff size={11} />
-                {mutedIds.length} Muted
-              </button>
-            {/if}
-          </div>
-        </div>
-
-        <!-- Category Breakdown (Reduced width by 10%) -->
-        <div class="category-grid-wrap">
-          <div class="category-grid">
-            {#each report.category_scores as cs}
-              {@const CatIcon = getCategoryIcon(cs.category)}
-              {@const isRuntime = cs.category === 'Runtime Threats'}
-              <button
-                class="cat-card glass-panel {activeCategory === cs.category ? 'cat-active' : ''} {isRuntime && cs.issues > 0 ? 'cat-threat' : ''}"
-                aria-pressed={activeCategory === cs.category}
-                onclick={() => activeCategory = activeCategory === cs.category ? 'all' : cs.category}
-                style="--cat-color: {isRuntime ? (cs.issues > 0 ? 'var(--color-error)' : 'var(--color-success)') : getScoreColor(cs.score)}"
-              >
-                <div class="cat-header">
-                  <CatIcon size={15} />
-                  <span class="cat-name">{cs.category.replace(' & ', ' &\u200B')}</span>
-                  {#if cs.issues > 0}
-                    <span class="cat-badge">{cs.issues}</span>
-                  {/if}
-                </div>
-                {#if isRuntime}
-                  <div class="cat-bar-wrap">
-                    {#if cs.issues === 0}
-                      <span style="font-size: 11px; color: var(--color-success); font-weight: 600;">✓ Clean</span>
-                    {:else}
-                      <span style="font-size: 11px; color: var(--color-error); font-weight: 600;">{cs.issues} active threat{cs.issues !== 1 ? 's' : ''}</span>
-                    {/if}
-                  </div>
-                {:else}
-                  <div class="cat-bar-wrap">
-                    <div class="cat-bar">
-                      <div class="cat-bar-fill" style="width: {cs.score}%; background: {getScoreColor(cs.score)}"></div>
-                    </div>
-                    <span class="cat-score">{cs.score}%</span>
-                  </div>
-                {/if}
-              </button>
-            {/each}
-          </div>
-        </div>
-      </div>
-
-      <!-- ── Category Tabs + Findings ── -->
-      <div class="findings-header">
-        <div class="findings-header-right">
-          <span class="issue-badge" class:has-issues={totalIssues > 0}>
-            {#if activeSeverity !== 'all' || activeCategory !== 'all'}
-              {filteredFindings.length} showing ({totalIssues} unresolved total)
-            {:else}
-              {totalIssues} issue{totalIssues !== 1 ? 's' : ''} total
-            {/if}
-          </span>
-
-          <!-- Export lives with the findings summary it belongs to. -->
-          <div class="export-dropdown-wrap">
-            <button
-              class="export-action-btn"
-              onclick={(e) => toggleExportDropdown(e.currentTarget)}
-              title="Export options"
-              aria-label="Export options"
-              aria-haspopup="menu"
-              aria-expanded={showExportDropdown}
-            >
-              <Download size={14} />
-              Export
-              <ChevronDown size={12} />
-            </button>
-            <ContextMenu
-              bind:isOpen={showExportDropdown}
-              x={exportMenuPos.x}
-              y={exportMenuPos.y}
-              title="Export Report"
-              minWidth="200px"
-              items={exportDropdownItems}
-            />
-          </div>
-        </div>
-      </div>
-
-        <div class="findings-list density-{uiStore.tableDensity}">
-          {#each filteredFindings as finding, idx (finding.id || idx)}
-            <div
-              class="finding-card"
-              class:resolved={finding.is_resolved}
-              class:muted={mutedIds.includes(finding.id)}
-              class:expanded={expandedId === finding.id}
-              style="--sev-color: {getSeverityColor(finding.severity)}"
-            >
-              <!-- Card Header (always visible) -->
-              <button
-                class="finding-row"
-                aria-expanded={expandedId === finding.id}
-                onclick={() => expandedId = expandedId === finding.id ? null : finding.id}
-              >
-                <div class="finding-icon">
-                  {#if finding.severity === 'Critical'}<XCircle size={18} />
-                  {:else if finding.severity === 'Warning'}<AlertTriangle size={18} />
-                  {:else if finding.severity === 'Good'}<CheckCircle2 size={18} />
-                  {:else}<Info size={18} />{/if}
-                </div>
-                <div class="finding-main">
-                  <div class="finding-title-row">
-                    <span class="finding-title">{finding.title}</span>
-                    <span class="sev-badge" style="background:{getSeverityColor(finding.severity)}20;color:{getSeverityColor(finding.severity)}">
-                      {finding.severity}
-                    </span>
-                    {#if finding.tamper_flag}
-                      <span class="sev-badge" style="background: rgba(245, 158, 11, 0.15); color: var(--color-warning); border: 1px solid rgba(245, 158, 11, 0.3); display: flex; align-items: center; gap: 4px;">
-                        <AlertTriangle size={10} />
-                        {finding.tamper_flag}
-                      </span>
-                    {/if}
-                    {#if mutedIds.includes(finding.id)}
-                      <span class="sev-badge" style="background:rgba(255,255,255,0.1); color:var(--color-text-muted); border: 1px solid rgba(255,255,255,0.2);">
-                        MUTED
-                      </span>
-                    {/if}
-                  </div>
-                  <div class="finding-desc">{finding.description}</div>
-                </div>
-                <span class="cat-tag" style="margin-left: auto; align-self: center; flex-shrink: 0; font-size: 10px; padding: 2px 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.07); color: var(--color-text-muted); border: 1px solid rgba(255, 255, 255, 0.1);">
-                  {finding.category}
-                </span>
-                <div class="finding-expand-icon" class:rotated={expandedId === finding.id}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="6 9 12 15 18 9"></polyline>
-                  </svg>
-                </div>
-              </button>
-
-              <!-- Expanded Detail -->
-              {#if expandedId === finding.id}
-                <div class="finding-detail">
-                  <div class="countermeasure-box">
-                    <Zap size={14} />
-                    <div>
-                      <div class="cm-label">Countermeasure</div>
-                      <div class="cm-text">{finding.countermeasure}</div>
-                      {#if finding.category === 'Runtime Threats'}
-                        <!-- Deep-link buttons: navigate directly to the relevant log tabs -->
-                        <div style="display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap;">
-                          <Button type="button" variant="outline" size="sm"
-                            onclick={() => {
-                              uiStore.preAppliedJournalPriority = 'all';
-                              uiStore.targetSubTab = 'auth';
-                              uiStore.setActiveTab('journal-logs');
-                            }}
-                          >
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                            View Auth Events
-                          </Button>
-                          <Button type="button" variant="outline" size="sm"
-                            onclick={() => {
-                              uiStore.preAppliedJournalPriority = 'all';
-                              uiStore.targetSubTab = 'audit';
-                              uiStore.setActiveTab('journal-logs');
-                            }}
-                          >
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-                            View Command Audit
-                          </Button>
-                        </div>
-                      {/if}
-                    </div>
-                  </div>
-
-                  {#if finding.reference}
-                    <button
-                      type="button"
-                      class="reference-row"
-                      onclick={() => openReference(finding.reference ?? '', finding.title)}
-                      title="Open Reference in Browser"
-                    >
-                      <ExternalLink size={12} />
-                      <span>Reference: {finding.reference}</span>
-                    </button>
-                  {/if}
-
-                  <div class="finding-actions">
-                    <!-- ── Dry-run diff preview ─────────────────────────────── -->
-                    {#if finding.has_auto_fix && !finding.is_resolved}
-                      {@const hfix = getHardcodedFix(finding.id)}
-                      {#if hfix}
-                        <div class="dryrun-diff">
-                          <div class="dryrun-header">
-                            <Lock size={11} style="color:var(--color-success)" />
-                            <span>Proposed Change</span>
-                            <code class="dryrun-target">{hfix.target}</code>
-                          </div>
-                          <div class="dryrun-rows">
-                            <div class="dryrun-row dryrun-del"><span class="dryrun-sign">−</span><code>{hfix.current_label}</code></div>
-                            <div class="dryrun-row dryrun-add"><span class="dryrun-sign">+</span><code>{hfix.proposed_label}</code></div>
-                          </div>
-                        </div>
-                      {/if}
-                    {/if}
-
-                    {#if uiStore.advancedFeatures && aiStore.enabled}
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onclick={() => triggerAiAdvisor(finding)}
-                        title="Analyze finding & generate remediation command with Ollama AI"
-                      >
-                        <Sparkles size={13} style="color:var(--color-accent);" />
-                        AI Advisor
-                      </Button>
-                    {/if}
-
-                    {#if finding.has_auto_fix}
-                      {#if !finding.is_resolved}
-                        <!-- ── Tamper-flag gate ─────────────────────────── -->
-                        {#if finding.tamper_flag && !reviewedTamperIds.includes(finding.id)}
-                          <span class="tamper-block-label">
-                            <AlertTriangle size={12} />
-                            Review tamper warning before applying
-                          </span>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onclick={() => reviewedTamperIds = [...reviewedTamperIds, finding.id]}
-                            title="Acknowledge the tamper warning and enable Apply Fix"
-                          >
-                            <Eye size={13} /> I've Reviewed
-                          </Button>
-                        {:else}
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            onclick={() => handleFix(finding)}
-                            disabled={fixingId === finding.id || loading}
-                          >
-                            {#if fixingId === finding.id}<div class="spinner-sm"></div>
-                            {:else}<Lock size={13} />{/if}
-                            Apply Fix
-                          </Button>
-                        {/if}
-                      {/if}
-                      {#if finding.is_resolved && isRevertable(finding)}
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onclick={() => handleFix(finding)}
-                          disabled={fixingId === finding.id || loading}
-                        >
-                          {#if fixingId === finding.id}<div class="spinner-sm"></div>
-                          {:else}<RotateCcw size={13} />{/if}
-                          Revert
-                        </Button>
-                      {/if}
-                    {:else if !finding.is_resolved}
-                      <span class="manual-label">
-                        <Info size={12} />
-                        Manual remediation required
-                      </span>
-                    {/if}
-                  </div>
-                </div>
-              {/if}
-            </div>
-          {/each}
-
-          {#if filteredFindings.length === 0}
-            {#if activeCategory === 'Runtime Threats'}
-              <GuideBanner
-                variant="success"
-                icon={ShieldCheck}
-                title="Zero Active Runtime Threats Detected"
-                description="The correlation engine evaluated authentication and kernel audit activity for this range and found no violations."
-                actionLabel="View Live Threats Log"
-                onAction={() => {
-                  uiStore.targetSubTab = 'threats';
-                  uiStore.setActiveTab('journal-logs');
-                }}
-              />
-            {:else}
-              <EmptyState
-                icon={ShieldCheck}
-                title="No issues in this category"
-                description={activeView === 'muted'
-                  ? 'Every finding in this view is muted, so none are listed.'
-                  : activeSeverity !== 'all'
-                    ? `No ${activeSeverity} findings are listed under the current severity filter.`
-                    : activeCategory !== 'all'
-                      ? `Nothing needs attention in ${activeCategory}.`
-                      : 'Every check in this view passed — nothing needs attention.'}
-                actionLabel={activeView !== 'all' || activeSeverity !== 'all' || activeCategory !== 'all' ? 'Clear filters' : ''}
-                onAction={() => { activeView = 'all'; activeSeverity = 'all'; activeCategory = 'all'; }}
-              />
-            {/if}
-          {/if}
-        </div>
+<SecurityFindings
+bind:activeCategory
+bind:activeSeverity
+bind:activeView
+bind:expandedId
+{exportDropdownItems}
+{exportMenuPos}
+{filteredFindings}
+{fixingId}
+{getSeverityColor}
+{handleFix}
+{isRevertable}
+{loading}
+{mutedIds}
+{openReference}
+bind:reviewedTamperIds
+bind:showExportDropdown
+{toggleExportDropdown}
+{totalIssues}
+{triggerAiAdvisor}
+/>
     {:else}
       <div class="center-state">
         <ShieldAlert size={48} color="var(--color-error)" />
@@ -1275,7 +926,7 @@
 
 <!-- ── Styles ──────────────────────────────────────────────────────────────── -->
 <style>
-  .module-page.security-auditor {
+.module-page.security-auditor {
     display: flex;
     flex-direction: column;
     position: absolute;
@@ -1284,19 +935,14 @@
     overflow: hidden;
     background: var(--color-bg-base);
   }
-
-  :global(.module-page.security-auditor .header-wrapper) {
+:global(.module-page.security-auditor .header-wrapper) {
     margin-top: 0;
     margin-right: 0;
     margin-left: 0;
     margin-bottom: calc(var(--page-header-gap) - var(--page-content-gap));
     flex-shrink: 0;
   }
-
-  /* ── Header ─────────────────────────────────────────────────────────────── */
-
-  /* ── Content Scroll Container ────────────────────────────────────────────── */
-  .content-scroll {
+.content-scroll {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -1308,26 +954,23 @@
     -webkit-overflow-scrolling: touch;
     transform: translateZ(0);
   }
-
-  .content-scroll::-webkit-scrollbar {
+.content-scroll::-webkit-scrollbar {
     width: 6px;
   }
-  .content-scroll::-webkit-scrollbar-track {
+.content-scroll::-webkit-scrollbar-track {
     background: transparent;
   }
-  .content-scroll::-webkit-scrollbar-thumb {
+.content-scroll::-webkit-scrollbar-thumb {
     background: rgba(255, 255, 255, 0.15);
     border-radius: 4px;
   }
-  .content-scroll::-webkit-scrollbar-thumb:hover {
+.content-scroll::-webkit-scrollbar-thumb:hover {
     background: var(--color-accent);
   }
-  :global(html.light-mode) .content-scroll::-webkit-scrollbar-thumb {
+:global(html.light-mode) .content-scroll::-webkit-scrollbar-thumb {
     background: rgba(0, 0, 0, 0.2);
   }
-
-  /* ── Scan Loading ─────────────────────────────────────────────────────────── */
-  .center-state {
+.center-state {
     flex: 1;
     display: flex;
     flex-direction: column;
@@ -1336,8 +979,7 @@
     gap: 16px;
     min-height: 300px;
   }
-
-  .scan-animation {
+.scan-animation {
     position: relative;
     width: 80px;
     height: 80px;
@@ -1345,725 +987,30 @@
     align-items: center;
     justify-content: center;
   }
-
-  .scan-ring {
+.scan-ring {
     position: absolute;
     border-radius: 50%;
     border: 2px solid var(--color-accent);
     opacity: 0;
     animation: scan-pulse 2s ease-out infinite;
   }
-
-  .scan-ring { width: 60px; height: 60px; }
-  .ring2 { width: 80px; height: 80px; animation-delay: 0.6s; }
-
-  @keyframes scan-pulse {
-    0% { transform: scale(0.8); opacity: 0.8; }
-    100% { transform: scale(1.4); opacity: 0; }
-  }
-
-  .scan-label {
+.scan-ring { width: 60px; height: 60px; }
+.ring2 { width: 80px; height: 80px; animation-delay: 0.6s; }
+.scan-label {
     font-size: 15px;
     color: var(--color-text-primary);
     font-weight: 500;
   }
-
-  .scan-sublabel {
+.scan-sublabel {
     font-size: 13px;
     color: var(--color-text-muted);
   }
-
-  /* ── Export Report Dropdown ────────────────────────────────────────────── */
-  .export-dropdown-wrap {
-    position: relative;
-    display: inline-block;
+@keyframes scan-pulse {
+    0% { transform: scale(0.8); opacity: 0.8; }
+    100% { transform: scale(1.4); opacity: 0; }
   }
-
-
-  /* ── Top Row ─────────────────────────────────────────────────────────────── */
-  .top-row {
-    margin-top: 4px;
-    margin-bottom: 8px;
-    display: grid;
-    grid-template-columns: 360px minmax(0, 1fr);
-    gap: 12px;
-    align-items: start;
-    flex-shrink: 0;
-  }
-
-  /* ── Glass Panel ─────────────────────────────────────────────────────────── */
-  .glass-panel {
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 14px;
-    padding: 16px;
-  }
-
-  /* ── Compact Score Card ─────────────────────────────────────────────────── */
-  .score-card {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 14px 16px;
-  }
-
-  .score-card-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-
-  .score-card-header h3 {
-    margin: 0;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--color-text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-  }
-
-  .verdict-tag {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 8px;
-    border-radius: 12px;
-    letter-spacing: 0.02em;
-  }
-
-  .score-card-body {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-
-  .score-gauge-compact {
-    position: relative;
-    width: 72px;
-    height: 72px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .gauge-svg {
-    transform: rotate(-90deg);
-    width: 100%;
-    height: 100%;
-    filter: drop-shadow(0 0 6px var(--score-color));
-  }
-
-  .gauge-bg {
-    fill: none;
-    stroke: rgba(255, 255, 255, 0.08);
-    stroke-width: 9;
-  }
-
-  .gauge-fill {
-    fill: none;
-    stroke: var(--score-color);
-    stroke-width: 9;
-    stroke-linecap: round;
-    transition: stroke-dasharray 1.2s cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  .score-text-compact {
-    position: absolute;
-    font-size: 20px;
-    font-weight: 700;
-    color: var(--score-color);
-    letter-spacing: -0.5px;
-  }
-
-  .score-text-compact .pct {
-    font-size: 10px;
-    opacity: 0.7;
-    font-weight: 400;
-  }
-
-  .score-info-wrap {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .critical-alert-compact {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    background: rgba(239, 68, 68, 0.12);
-    border: 1px solid rgba(239, 68, 68, 0.25);
-    color: var(--color-error);
-    font-size: 11px;
-    font-weight: 600;
-    padding: 4px 8px;
-    border-radius: 6px;
-  }
-
-  .clean-alert-compact {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    background: rgba(34, 197, 94, 0.12);
-    border: 1px solid rgba(34, 197, 94, 0.25);
-    color: var(--color-success);
-    font-size: 11px;
-    font-weight: 600;
-    padding: 4px 8px;
-    border-radius: 6px;
-  }
-
-  .sparkline-wrap-compact {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .sparkline-wrap-compact .sparkline-label {
-    font-size: 10px;
-    color: var(--color-text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-  }
-
-  .sparkline {
-    flex: 1;
-    height: 26px;
-    overflow: visible;
-  }
-
-  .sparkline-path {
-    fill: none;
-    stroke: var(--color-accent);
-    stroke-width: 1.5;
-    stroke-linejoin: round;
-    stroke-linecap: round;
-  }
-
-  .issue-stats-compact {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    width: 100%;
-  }
-
-  .stat-pill {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    font-size: 10.5px;
-    font-weight: 600;
-    padding: 3px 6px;
-    border-radius: 5px;
-  }
-
-  .stat-pill.clickable {
-    cursor: pointer;
-    border: 1px solid transparent;
-    font-family: inherit;
-    transition: all 0.2s ease;
-  }
-  .stat-pill.clickable:hover {
-    filter: brightness(1.2);
-  }
-  .stat-pill.clickable.active {
-    background: var(--color-accent) !important;
-    border-color: var(--color-accent) !important;
-    color: var(--color-text-on-accent) !important;
-  }
-
-  .stat-pill.critical { background: rgba(239,68,68,.12); color: var(--color-error); }
-  .stat-pill.warning  { background: rgba(251,191,36,.12); color: var(--color-warning); }
-  .stat-pill.good     { background: rgba(34,197,94,.12); color: var(--color-success); }
-  .stat-pill.muted    { background: rgba(255,255,255,.07); color: var(--color-text-muted); }
-  .stat-pill.muted.active { background: rgba(255,255,255,.14); color: var(--color-text-secondary); }
-
-  /* ── Dry-run diff preview (inside finding card) ─────────────────────────── */
-  .dryrun-diff {
-    width: 100%;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 8px;
-    overflow: hidden;
-    margin-bottom: 10px;
-  }
-
-  :global(html.light-mode) .dryrun-diff {
-    border-color: #E2E8F0;
-  }
-
-  .dryrun-header {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 10px;
-    background: rgba(34, 197, 94, 0.05);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--color-success);
-  }
-
-  :global(html.light-mode) .dryrun-header {
-    background: rgba(22, 163, 74, 0.05);
-    border-bottom-color: #E2E8F0;
-  }
-
-  .dryrun-target {
-    margin-left: auto;
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    font-weight: 400;
-    color: var(--color-text-muted);
-    background: rgba(255,255,255,0.05);
-    padding: 1px 5px;
-    border-radius: 4px;
-  }
-
-  .dryrun-rows { display: flex; flex-direction: column; }
-
-  .dryrun-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    font-size: 11.5px;
-  }
-
-  .dryrun-del { background: rgba(239, 68, 68, 0.08); }
-  .dryrun-add { background: rgba(34, 197, 94, 0.08); }
-
-  :global(html.light-mode) .dryrun-del { background: rgba(220, 38, 38, 0.06); }
-  :global(html.light-mode) .dryrun-add { background: rgba(22, 163, 74, 0.06); }
-
-  .dryrun-sign {
-    font-family: var(--font-mono);
-    font-weight: 700;
-    font-size: 14px;
-    width: 12px;
-    flex-shrink: 0;
-    text-align: center;
-  }
-  .dryrun-del .dryrun-sign { color: var(--color-error); }
-  .dryrun-add .dryrun-sign { color: var(--color-success); }
-
-  .dryrun-del code { color: rgba(239, 68, 68, 0.85); font-family: var(--font-mono); }
-  .dryrun-add code { color: rgba(34, 197, 94, 0.9);  font-family: var(--font-mono); }
-  :global(html.light-mode) .dryrun-del code { color: #dc2626; }
-  :global(html.light-mode) .dryrun-add code { color: #16a34a; }
-
-  /* ── Tamper-block label ──────────────────────────────────────────────────── */
-  .tamper-block-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 11px;
-    color: var(--color-warning);
-    background: rgba(245, 158, 11, 0.10);
-    border: 1px solid rgba(245, 158, 11, 0.25);
-    padding: 4px 9px;
-    border-radius: 6px;
-  }
-
-  /* ── Category Grid ───────────────────────────────────────────────────────── */
-  .category-grid-wrap {
-    width: 100%;
-  }
-
-  .category-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 8px;
-    align-content: start;
-  }
-
-  .cat-card {
-    background: var(--color-bg-card);
-    border: 1px solid var(--color-border);
-    border-radius: 14px;
-    padding: 9px 11px;
-    cursor: pointer;
-    transition: all 0.18s ease;
-    text-align: left;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .cat-card:hover {
-    background: rgba(255, 255, 255, 0.05);
-    border-color: var(--cat-color);
-  }
-
-  .cat-card.cat-active {
-    background: color-mix(in srgb, var(--cat-color) 10%, transparent);
-    border-color: var(--cat-color);
-  }
-
-  .cat-card.cat-threat {
-    border-color: rgba(239, 68, 68, 0.4);
-    background: rgba(239, 68, 68, 0.05);
-    animation: threat-pulse 2.5s ease-in-out infinite;
-  }
-  .cat-card.cat-threat:hover {
-    border-color: rgba(239, 68, 68, 0.7);
-    background: rgba(239, 68, 68, 0.1);
-  }
-  @keyframes threat-pulse {
+@keyframes threat-pulse {
     0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
     50% { box-shadow: 0 0 8px 2px rgba(239, 68, 68, 0.15); }
-  }
-
-  .cat-header {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--cat-color);
-    font-size: 11px;
-    font-weight: 600;
-  }
-
-  .cat-name {
-    flex: 1;
-    color: var(--color-text-primary);
-    font-size: 11px;
-  }
-
-  .cat-badge {
-    background: rgba(239, 68, 68, 0.2);
-    color: var(--color-error);
-    font-size: 10px;
-    font-weight: 700;
-    padding: 1px 5px;
-    border-radius: 9999px;
-  }
-
-  .cat-bar-wrap {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .cat-bar {
-    flex: 1;
-    height: 4px;
-    background: rgba(255, 255, 255, 0.08);
-    border-radius: 2px;
-    overflow: hidden;
-  }
-
-  .cat-bar-fill {
-    height: 100%;
-    border-radius: 2px;
-    transition: width 0.8s ease;
-  }
-
-  .cat-score {
-    font-size: 10.5px;
-    font-weight: 700;
-    color: var(--cat-color);
-    width: 30px;
-    text-align: right;
-  }
-
-  /* ── Findings Section ────────────────────────────────────────────────────── */
-
-  /* Just the summary line now: the tabs it used to share with are in the
-     page header, so the sticky frosted bar is gone. */
-  .findings-header {
-    display: flex;
-    justify-content: flex-end;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    flex-shrink: 0;
-    padding-bottom: 8px;
-  }
-
-  .findings-header-right {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .issue-badge {
-    font-size: 11.5px;
-    font-weight: 600;
-    padding: 4px 12px;
-    border-radius: 20px;
-    background: rgba(255, 255, 255, 0.05);
-    color: var(--color-text-secondary);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-  }
-
-  .issue-badge.has-issues {
-    background: rgba(239, 68, 68, 0.1);
-    color: var(--color-error);
-    border-color: rgba(239, 68, 68, 0.25);
-  }
-
-  /* ── Findings List ────────────────────────────────────────────────────────── */
-  .findings-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding-bottom: 32px;
-  }
-
-  /* Density comes from the same control the tables use — no new UI. */
-  .findings-list.density-compact .finding-row {
-    padding: 8px 12px;
-    gap: 10px;
-  }
-
-  .findings-list.density-spacious .finding-row {
-    padding: 18px 20px;
-    gap: 16px;
-  }
-
-  /* ── Finding Card ────────────────────────────────────────────────────────── */
-  .finding-card {
-    background: var(--color-bg-card);
-    border: 1px solid var(--color-border);
-    border-left: 4px solid var(--sev-color);
-    border-radius: 8px;
-    overflow: hidden;
-    transition: background 0.12s ease, border-color 0.12s ease;
-    contain: layout style;
-  }
-
-  .finding-card:hover {
-    border-color: rgba(255, 255, 255, 0.1);
-    border-left-color: var(--sev-color);
-    background: rgba(255, 255, 255, 0.02);
-  }
-
-  .finding-card.resolved {
-    opacity: 0.65;
-  }
-
-  .finding-card.muted {
-    opacity: 0.45;
-    border-left-color: var(--color-text-muted) !important;
-  }
-
-  .finding-card.expanded {
-    border-color: rgba(255, 255, 255, 0.1);
-    border-left-color: var(--sev-color);
-    background: rgba(255, 255, 255, 0.03);
-  }
-
-  /* ── Finding Row (click target) ──────────────────────────────────────────── */
-  .finding-row {
-    display: flex;
-    gap: 14px;
-    align-items: flex-start;
-    padding: 14px 16px;
-    width: 100%;
-    background: none;
-    border: none;
-    color: inherit;
-    cursor: pointer;
-    text-align: left;
-  }
-
-  .finding-row:hover { background: rgba(255,255,255,0.02); }
-
-  .finding-icon {
-    color: var(--sev-color);
-    flex-shrink: 0;
-    padding-top: 1px;
-  }
-
-  .finding-main {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-  }
-
-  .finding-title-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
-  .finding-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--color-text-primary);
-  }
-
-  .sev-badge {
-    font-size: 10px;
-    padding: 2px 7px;
-    border-radius: 9999px;
-    text-transform: uppercase;
-    font-weight: 700;
-    letter-spacing: 0.3px;
-  }
-
-  .cat-tag {
-    font-size: 10px;
-    padding: 2px 7px;
-    border-radius: 4px;
-    background: rgba(255, 255, 255, 0.07);
-    color: var(--color-text-muted);
-    font-weight: 500;
-  }
-
-  .finding-desc {
-    font-size: 12px;
-    color: var(--color-text-secondary);
-    line-height: 1.5;
-  }
-
-  .finding-expand-icon {
-    color: var(--color-text-muted);
-    flex-shrink: 0;
-    padding-top: 2px;
-    transition: transform 0.2s ease;
-  }
-
-  .finding-expand-icon.rotated {
-    transform: rotate(180deg);
-  }
-
-  /* ── Finding Detail (expanded) ────────────────────────────────────────────── */
-  .finding-detail {
-    padding: 0 16px 14px 44px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    border-top: 1px solid rgba(255, 255, 255, 0.05);
-  }
-
-  .countermeasure-box {
-    display: flex;
-    gap: 10px;
-    align-items: flex-start;
-    background: rgba(0, 218, 243, 0.06);
-    border: 1px solid rgba(0, 218, 243, 0.15);
-    border-radius: 8px;
-    padding: 10px 12px;
-    margin-top: 10px;
-    font-size: 13px;
-    color: var(--color-text-primary);
-  }
-
-  .countermeasure-box :global(svg) {
-    color: var(--color-accent);
-    flex-shrink: 0;
-    margin-top: 2px;
-  }
-
-  .cm-label {
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    color: var(--color-accent);
-    font-weight: 700;
-    margin-bottom: 3px;
-  }
-
-  .cm-text {
-    font-size: 13px;
-    color: var(--color-text-secondary);
-    line-height: 1.5;
-  }
-
-
-  .reference-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 11px;
-    color: var(--color-text-muted);
-    background: transparent;
-    border: none;
-    padding: 0;
-    cursor: pointer;
-    font-family: inherit;
-    transition: color 0.15s ease;
-  }
-  .reference-row:hover {
-    color: var(--color-accent);
-    text-decoration: underline;
-  }
-
-  .finding-actions {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-
-  .manual-label {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 12px;
-    color: var(--color-text-muted);
-    font-style: italic;
-  }
-
-  /* ── Empty State ─────────────────────────────────────────────────────────── */
-  /* ── Spinner ─────────────────────────────────────────────────────────────── */
-
-  /* Only the shared utility and the spinner keep moving for everyone. */
-  @media (prefers-reduced-motion: reduce) {
-    .cat-card.cat-threat { animation: none; }
-    .gauge-fill { transition: none; }
-    .cat-bar-fill { transition: none; }
-  }
-
-  .spinner-sm {
-    width: 13px;
-    height: 13px;
-    border: 2px solid rgba(255,255,255,0.3);
-    border-top-color: #fff;
-    border-radius: 50%;
-    animation: spin 0.7s linear infinite;
-  }
-
-  /* ── Light Mode Category Summary Grid Cards ── */
-  :global(html.light-mode) .cat-bar {
-    background: #E5E7EB !important;
-  }
-
-  /* ── Light Mode Accordion & Finding Card Overrides ── */
-  :global(html.light-mode) .finding-card:hover,
-  :global(html.light-mode) .finding-card.expanded {
-    border-color: #D1D5DB !important;
-    border-left: 4px solid var(--sev-color) !important;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08) !important;
-    background: #FFFFFF !important;
-  }
-  :global(html.light-mode) .countermeasure-box {
-    background: rgba(37, 99, 235, 0.06) !important;
-    border: 1px solid rgba(37, 99, 235, 0.2) !important;
-    color: #111827 !important;
-  }
-  :global(html.light-mode) .cm-text {
-    color: #374151 !important;
-  }
-  :global(html.light-mode) .cat-tag {
-    background: #F3F4F6 !important;
-    color: #374151 !important;
-    border: 1px solid #E5E7EB !important;
-  }
-  :global(html.light-mode) .issue-badge {
-    background: #F3F4F6 !important;
-    color: #374151 !important;
-    border: 1px solid #E5E7EB !important;
-  }
-  :global(html.light-mode) .issue-badge.has-issues {
-    background: rgba(239, 68, 68, 0.1) !important;
-    color: #DC2626 !important;
-    border-color: rgba(239, 68, 68, 0.25) !important;
   }
 </style>

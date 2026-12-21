@@ -27,6 +27,12 @@
   import { statusStore } from '../stores/status.svelte.ts';
   import { dnfStore } from '../stores/dnfStore.svelte.ts';
   import { aiStore } from '../stores/aiStore.svelte.ts';
+  import DnfUpdatesTab from './dnf-history/DnfUpdatesTab.svelte';
+  import DnfHistoryTab from './dnf-history/DnfHistoryTab.svelte';
+  import DnfPackagesTab from './dnf-history/DnfPackagesTab.svelte';
+  import DnfMaintenanceTab from './dnf-history/DnfMaintenanceTab.svelte';
+  import DnfLogsTab from './dnf-history/DnfLogsTab.svelte';
+  import DnfHistoryDrawer from './dnf-history/DnfHistoryDrawer.svelte';
 
   // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -1104,749 +1110,99 @@
 
   <!-- ── Updates Tab ─────────────────────────────────────────────────────────── -->
   {#if activeTab === 'updates'}
-    <!-- Search, repository, architecture and security filter -->
-    <div class="update-filters">
-      <SearchBar
-        bind:value={updateSearch}
-        placeholder="Filter by package, version or repository…"
-      />
-
-      <Select bind:value={archFilter} size="sm" aria-label="Filter by architecture">
-        <option value="all">All architectures</option>
-        {#each archList as arch}
-          <option value={arch}>{arch}</option>
-        {/each}
-      </Select>
-
-      <button
-        type="button"
-        class="filter-toggle"
-        class:active={securityOnly}
-        onclick={() => (securityOnly = !securityOnly)}
-        title="Show only updates that are covered by a security advisory"
-      >
-        <ShieldAlert size={13} />
-        Security only
-        {#if securityUpdateCount > 0}
-          <span class="filter-count">{securityUpdateCount}</span>
-        {/if}
-      </button>
-
-      <FilterChips
-        options={[
-          { id: 'all', label: 'All', count: updates.length },
-          ...repoCounts.map(([repo, count]) => ({ id: repo, label: repo, count })),
-        ]}
-        bind:value={repoFilter}
-        label="Filter updates by repository"
-      />
-    </div>
-
-    <div class="card" style="display:flex; flex-direction:column; padding: 0; flex: 1; min-height: 0;">
-
-      <!-- External Lock Warning Banner -->
-      {#if dnfStore.lockInfo?.locked && !dnfStore.isUpgrading}
-        <div style="padding: 12px 16px; background: rgba(245, 158, 11, 0.15); border-bottom: 1px solid rgba(245, 158, 11, 0.3); display:flex; align-items:center; justify-content:space-between;">
-          <div style="display:flex; align-items:center; gap:8px; color:var(--color-warning); font-size:13px; font-weight:600;">
-            <Lock size={15} />
-            <span>DNF is locked by process '{dnfStore.lockInfo.process_name || 'unknown'}' (PID {dnfStore.lockInfo.pid}). Another transaction is in progress.</span>
-          </div>
-          <Button variant="outline" size="sm" onclick={() => activeTab = 'maintenance'}>
-            Go to Maintenance
-          </Button>
-        </div>
-      {/if}
-
-      {#if dnfStore.isUpgrading || dnfStore.upgradeFinished}
-        <!-- Terminal view (non-scrollable during upgrade) -->
-        <div style="padding: 16px; display:flex; flex-direction:column; gap:12px; flex:1; min-height:0;">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-            <h3 style="margin:0; font-size:15px; font-weight:600; display:flex; align-items:center; gap:8px;">
-              {#if dnfStore.isUpgrading}
-                <RefreshCw size={15} class="animate-spin-slow" style="color:var(--color-accent)" />
-                Upgrading Packages…
-              {:else if dnfStore.upgradeNoChanges}
-                <AlertTriangle size={15} style="color:var(--color-warning)" />
-                No changes applied
-              {:else if dnfStore.upgradeSuccess}
-                <CheckCircle size={15} style="color:var(--color-success)" />
-                Upgrade Complete
-              {:else}
-                <XCircle size={15} style="color:var(--color-error)" />
-                Upgrade Failed
-              {/if}
-            </h3>
-            <div style="display:flex; align-items:center; gap:8px;">
-              {#if dnfStore.isUpgrading}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onclick={() => dnfStore.cancelUpgrade()}
-                  title="Closing the view does not stop dnf; this asks the process to terminate, which may not reach it through the privilege layer."
-                >
-                  <Ban size={13} /> Stop watching
-                </Button>
-              {:else}
-                {#if uiStore.advancedFeatures && aiStore.enabled}
-                  <Button variant="outline" size="sm" onclick={() => aiStore.explainDnfConflict(terminalLines)} title="Analyze upgrade errors with AI">
-                    <Sparkles size={13} style="color:var(--color-accent);" /> AI Explain Conflict
-                  </Button>
-                {/if}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onclick={() => { dnfStore.resetUpgradeView(); activeTab = 'history'; loadHistory(); }}
-                >
-                  <History size={13} /> View in History
-                </Button>
-                <Button variant="outline" size="sm" onclick={() => { dnfStore.resetUpgradeView(); checkUpdates(); }}>
-                  Back to Package List
-                </Button>
-              {/if}
-            </div>
-          </div>
-
-          <!-- Hang warning banner -->
-          {#if dnfStore.hangWarning}
-            <div class="hang-warning">
-              <AlertTriangle size={14} />
-              <span>No output for 60+ seconds — the upgrade may be downloading large packages or waiting on a slow mirror. You can stop watching or wait.</span>
-            </div>
-          {/if}
-
-          <!-- A zero-package transaction is not a success: explain why instead
-               of showing an all-zero summary grid. -->
-          {#if dnfStore.upgradeFinished && dnfStore.upgradeNoChanges}
-            <div class="noop-hint">
-              <AlertTriangle size={14} />
-              <span>
-                dnf had no transaction to run, so nothing was changed. The update list is built
-                from your own metadata cache, while the transaction runs as root, whose cache may
-                still be older. Refresh the metadata in Maintenance, then check again.
-              </span>
-            </div>
-          {/if}
-
-          <!-- Summary of the finished transaction -->
-          {#if dnfStore.upgradeSummary && !dnfStore.upgradeNoChanges}
-            <div class="upgrade-summary">
-              <div class="summary-item">
-                <span class="summary-value">{dnfStore.upgradeSummary.applied}</span>
-                <span class="summary-label">packages changed</span>
-              </div>
-              <div class="summary-item">
-                <span class="summary-value">{dnfStore.upgradeSummary.upgrading}</span>
-                <span class="summary-label">upgraded</span>
-              </div>
-              <div class="summary-item">
-                <span class="summary-value">{dnfStore.upgradeSummary.skipped}</span>
-                <span class="summary-label">skipped</span>
-              </div>
-              <div class="summary-item" class:has-errors={dnfStore.upgradeSummary.errors.length > 0}>
-                <span class="summary-value">{dnfStore.upgradeSummary.errors.length}</span>
-                <span class="summary-label">errors</span>
-              </div>
-              <div class="summary-spacer"></div>
-              {#if dnfStore.upgradeSummary.errors.length > 0}
-                <button
-                  type="button"
-                  class="summary-filter"
-                  class:active={showFailedOnly}
-                  onclick={() => (showFailedOnly = !showFailedOnly)}
-                >
-                  {showFailedOnly ? 'Show full log' : `Show failed only (${dnfStore.upgradeSummary.errors.length})`}
-                </button>
-              {/if}
-            </div>
-          {/if}
-
-          <!-- Live output while dnf runs. Once finished, the full log below
-               replaces it so the same output is never shown twice. -->
-          {#if dnfStore.isUpgrading}
-            <div class="upgrade-terminal-wrap">
-              <div class="upgrade-terminal-head">
-                <span>Live output</span>
-                <span class="upgrade-terminal-hint">Full output · follows the newest line</span>
-              </div>
-              <div
-                class="upgrade-terminal"
-                bind:this={upgradeTerminalRef}
-                onscroll={handleUpgradeTerminalScroll}
-              >
-                {dnfStore.upgradeOutput}
-              </div>
-              {#if !upgradeTerminalPinned}
-                <button
-                  type="button"
-                  class="upgrade-terminal-jump"
-                  onclick={jumpUpgradeTerminalToLatest}
-                  title="Scroll to the newest output"
-                >
-                  <ChevronDown size={13} />
-                  <span>Jump to latest</span>
-                </button>
-              {/if}
-            </div>
-          {/if}
-
-          <!-- Post-upgrade: the full, scrollable log is the only output view. -->
-          {#if dnfStore.upgradeFinished}
-            <div class="upgrade-log-surface">
-              <div class="upgrade-log-toolbar">
-                <div class="upgrade-log-heading">
-                  <span class="upgrade-log-title">Upgrade Log · Latest Lines</span>
-                  <span class="upgrade-log-count">
-                    {upgradeLogLineCount.toLocaleString()} line{upgradeLogLineCount === 1 ? '' : 's'}
-                    {#if showFailedOnly && (dnfStore.upgradeSummary?.errors.length ?? 0) > 0}
-                      · failed only
-                    {/if}
-                  </span>
-                  <span class="upgrade-terminal-hint">Full transaction · DNF log / journal</span>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onclick={copyUpgradeLog}
-                  disabled={upgradeLogLineCount === 0}
-                  title="Copy the visible log lines to the clipboard"
-                >
-                  <Copy size={12} />
-                  <span>{copiedUpgradeLog ? 'Copied' : 'Copy log'}</span>
-                </Button>
-              </div>
-              <div class="dnf-log-raw">
-                <CodeEditor value={upgradeLogText} readonly={true} height="100%" />
-              </div>
-            </div>
-          {/if}
-        </div>
-
-      {:else}
-        <!-- Package list view -->
-        <div style="flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;">
-          {#if loadingUpdates && updates.length === 0}
-            <div style="padding:48px 32px; display:flex; flex-direction:column; align-items:center; gap:16px; color:var(--color-text-muted);">
-              <RefreshCw size={24} class="animate-spin-slow" />
-              <span>Checking for updates...</span>
-            </div>
-          {:else if updates.length === 0}
-            <div class="empty-state" style="padding: 64px 32px;">
-              <CheckCircle size={32} class="empty-state-icon" style="color:var(--color-success)" />
-              <span style="font-size:16px; font-weight:600;">System is up to date</span>
-            </div>
-          {:else}
-            <Table tableAction={tableFeatures} style="border:none; border-radius:0;">
-              <thead>
-                <tr>
-                  <th style="width:40px; text-align:center;">
-                    <input type="checkbox" checked={selectAllUpdates} onchange={toggleSelectAll} />
-                  </th>
-                  <th>Package</th>
-                  <th>Version</th>
-                  <th>Size</th>
-                  <th>Arch</th>
-                  <th>Repository</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each visibleUpdates as pkg}
-                  <tr onclick={() => toggleUpdateSelection(updateKey(pkg))} style="cursor:pointer;" class:row-selected={selectedUpdates.has(updateKey(pkg))}>
-                    <td style="text-align:center;" onclick={(e) => e.stopPropagation()}>
-                      <input
-                        type="checkbox"
-                        checked={selectedUpdates.has(updateKey(pkg))}
-                        onchange={() => toggleUpdateSelection(updateKey(pkg))}
-                      />
-                    </td>
-                    <td style="font-weight:500;">
-                      <span title={updateTooltip(pkg)}>{pkg.package}</span>
-                      {#if dnfStore.advisoriesFor(pkg.package, pkg.arch, pkg.version).length > 0}
-                        {@const advisory = dnfStore.advisoriesFor(pkg.package, pkg.arch, pkg.version)[0]}
-                        {@const advisoryLabel = advisory.kind === 'security'
-                          ? 'Security'
-                          : advisory.kind === 'bugfix'
-                            ? 'Bugfix'
-                            : advisory.kind === 'enhancement'
-                              ? 'Enhancement'
-                              : ''}
-                        {#if advisoryLabel}
-                          <span
-                            class="badge {advisory.kind === 'security' ? 'badge-error' : 'badge-muted'}"
-                            title={`${advisory.id}${advisory.severity ? ` (${advisory.severity})` : ''}`}
-                          >
-                            <ShieldAlert size={10} />
-                            {advisoryLabel}
-                          </span>
-                        {/if}
-                      {/if}
-                    </td>
-                    <td style="font-family:var(--font-mono); font-size:12px; white-space:nowrap;">{pkg.version}</td>
-                    <td style="font-size:12px; font-weight:500; white-space:nowrap;">{pkg.size}</td>
-                    <td style="color:var(--color-text-secondary);">{pkg.arch}</td>
-                    <td><span class="badge badge-muted">{pkg.repo}</span></td>
-                  </tr>
-                {/each}
-                {#if hiddenUpdateCount > 0}
-                  <tr>
-                    <td colspan="6" style="text-align:center; padding: 12px;">
-                      <Button variant="outline" size="sm" onclick={() => visibleUpdateCount += UPDATE_PAGE_SIZE}>
-                        Show {Math.min(hiddenUpdateCount, UPDATE_PAGE_SIZE)} more ({hiddenUpdateCount} hidden)
-                      </Button>
-                    </td>
-                  </tr>
-                {/if}
-              </tbody>
-            </Table>
-          {/if}
-        </div>
-      {/if}
-    </div>
-
-  <!-- ── History Tab ────────────────────────────────────────────────────────── -->
+<DnfUpdatesTab
+{UPDATE_PAGE_SIZE}
+bind:activeTab
+bind:archFilter
+{archList}
+{checkUpdates}
+{copiedUpgradeLog}
+{copyUpgradeLog}
+{handleUpgradeTerminalScroll}
+{hiddenUpdateCount}
+{history}
+{jumpUpgradeTerminalToLatest}
+{loadHistory}
+{loadingUpdates}
+{lockInfo}
+{repoCounts}
+bind:repoFilter
+bind:securityOnly
+{securityUpdateCount}
+{selectAllUpdates}
+{selectedUpdates}
+bind:showFailedOnly
+{terminalLines}
+{toggleSelectAll}
+{toggleUpdateSelection}
+{updateKey}
+bind:updateSearch
+{updateTooltip}
+{updates}
+{upgradeLogLineCount}
+{upgradeLogText}
+{upgradeTerminalPinned}
+bind:upgradeTerminalRef
+bind:visibleUpdateCount
+{visibleUpdates}
+/>
   {:else if activeTab === 'history'}
-    <div class="card" style="padding:0; display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden;">
-      {#if loadingHistory && history.length === 0}
-        <div style="padding:48px 32px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; color:var(--color-text-muted);">
-          <RefreshCw size={24} class="animate-spin-slow" style="color:var(--color-accent)" />
-          <span style="font-weight:500">Loading DNF history…</span>
-        </div>
-      {:else if historyGroups.length === 0}
-        <div class="empty-state" style="padding: 64px 32px;">
-          <History size={32} class="empty-state-icon" style="margin:0 auto 16px;" />
-          <span style="font-size:16px; font-weight:600; color:var(--color-text-primary)">No History Found</span>
-          <span style="color:var(--color-text-muted); margin-top:8px;">
-            {#if Number.isFinite(historyBounds.start) || Number.isFinite(historyBounds.end)}
-              No transactions in the selected date range.
-            {:else if historyActionFilter !== 'all'}
-              No transactions match this action filter.
-            {:else if historySearch}
-              No history matches your search.
-            {:else}
-              No DNF history found.
-            {/if}
-          </span>
-        </div>
-      {:else}
-        <Table tableAction={tableFeatures} style="border:none; border-radius:0;">
-          <thead>
-            <tr>
-              <th style="width:60px">ID</th>
-              <th>Command</th>
-              <th>Date &amp; Time</th>
-              <th>Action</th>
-              <th style="text-align:right">Altered</th>
-              <th style="text-align:right">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each historyGroups as [day, dayEntries] (day)}
-              <tr class="history-day-row">
-                <td colspan="6">{day}</td>
-              </tr>
-              {#each dayEntries as entry (entry.id)}
-              <tr oncontextmenu={(e) => openHistoryContextMenu(e, entry)}>
-                <td><code style="font-size:11px; color:var(--color-text-accent)">#{entry.id}</code></td>
-                <td><div style="font-weight:500; font-family:var(--font-mono); font-size:12px;">{entry.command || '—'}</div></td>
-                <td>
-                  <div style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--color-text-secondary);">
-                    <Calendar size={12} /> {formatToLocalDate(entry.date)}
-                  </div>
-                </td>
-                <td><span class="badge {actionBadge(entry.action)}" title={entry.action}>{actionLabel(entry.action)}</span></td>
-                <td style="text-align:right; font-weight:500;">{entry.altered}</td>
-                <td style="text-align:right">
-                  <KebabMenu>
-                    <button
-                      class="menu-item"
-                      onclick={(e) => { e.stopPropagation(); openHistoryDetails(entry); }}
-                    >
-                      <Info size={14} /> Transaction details
-                    </button>
-                    <button class="menu-item danger"
-                      onclick={(e) => { e.stopPropagation(); confirmUndo(entry); }}
-                      disabled={undoingId === entry.id}
-                    >
-                      {#if undoingId === entry.id}
-                        <RefreshCw size={14} class="animate-spin-slow" /> Rolling back…
-                      {:else}
-                        <Undo2 size={14} /> Undo Transaction
-                      {/if}
-                    </button>
-                  </KebabMenu>
-                </td>
-              </tr>
-              {/each}
-            {/each}
-          </tbody>
-        </Table>
-      {/if}
-    </div>
-
-  <!-- ── Find Packages Tab ──────────────────────────────────────────────────── -->
+<DnfHistoryTab
+{actionBadge}
+{actionLabel}
+{confirmUndo}
+{formatToLocalDate}
+{history}
+{historyActionFilter}
+{historyBounds}
+{historyGroups}
+{historySearch}
+{loadingHistory}
+{openHistoryContextMenu}
+{openHistoryDetails}
+{undoingId}
+/>
   {:else if activeTab === 'packages'}
-    <div class="card" style="display:flex; flex-direction:column; gap:12px; flex:1; min-height:0; overflow:hidden;">
-      {#if pkgOutput.startsWith('Error:')}
-        <div class="pkg-error" role="alert">
-          <AlertTriangle size={15} />
-          <span>{pkgOutput}</span>
-        </div>
-      {:else if pkgLoading}
-        <div class="center-state"><div class="spinner"></div></div>
-      {:else if pkgRows.length > 0 && !pkgRaw}
-        <div class="pkg-results-bar">
-          <span>{pkgRows.length} package{pkgRows.length === 1 ? '' : 's'}</span>
-          <Button variant="ghost" size="xs" onclick={() => (pkgRaw = true)}>
-            <Terminal size={12} /> Raw output
-          </Button>
-        </div>
-        <div style="flex:1; min-height:0; overflow:auto;">
-          <Table actionParams={{ sortable: false }}>
-            <thead>
-              <tr>
-                <th style="width:26%">Package</th>
-                <th style="width:10%">Arch</th>
-                <th style="width:18%">Version</th>
-                {#if pkgMode === 'search'}
-                  <th style="width:10%">Installed</th>
-                {/if}
-                <th style="width:{pkgMode === 'search' ? '36%' : '38%'}">{pkgMode === 'versions' ? 'Repository' : 'Summary / Repository'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each pkgRows as pkg}
-                <tr>
-                  <td style="font-weight:600; font-family:var(--font-mono); font-size:12px;">
-                    {pkg.name}
-                    <button
-                      type="button"
-                      class="pkg-copy"
-                      title="Copy package name"
-                      onclick={() => { navigator.clipboard.writeText(pkg.name); uiStore.addToast(`Copied ${pkg.name}`, 'info', 2000); }}
-                    >
-                      <Copy size={11} />
-                    </button>
-                  </td>
-                  <td style="color:var(--color-text-secondary);">{pkg.arch || '—'}</td>
-                  <td style="font-family:var(--font-mono); font-size:11.5px;">{pkg.version || '—'}</td>
-                  {#if pkgMode === 'search'}
-                    <td>
-                      {#if pkg.installed}
-                        <span class="badge badge-success">Installed</span>
-                      {:else}
-                        <span class="badge badge-muted">Not installed</span>
-                      {/if}
-                    </td>
-                  {/if}
-                  <td style="color:var(--color-text-secondary);">{pkgMode === 'versions' ? (pkg.repo || '—') : (pkg.summary || pkg.repo || '—')}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </Table>
-        </div>
-      {:else if !pkgOutput}
-        <EmptyState
-          icon={Search}
-          title="Find a package"
-          description="Type a name above and choose Search for matching packages, Info for details, or Versions for every available build."
-          actionLabel="Try btop"
-          onAction={() => { pkgQuery = 'btop'; runPkgCmd('search'); }}
-        />
-      {:else}
-        {#if pkgRows.length > 0 && pkgRaw}
-          <div class="pkg-results-bar">
-            <span>raw dnf output</span>
-            <Button variant="ghost" size="xs" onclick={() => (pkgRaw = false)}>Parsed view</Button>
-          </div>
-        {/if}
-        <div style="display:flex; flex-direction:column; flex:1; min-height:0; border:1px solid var(--color-border); border-radius:8px; overflow:hidden;">
-          <pre class="plain-text-view">{pkgOutput}</pre>
-        </div>
-      {/if}
-    </div>
-
-  <!-- ── Maintenance Tab ────────────────────────────────────────────────────── -->
+<DnfPackagesTab
+{pkgLoading}
+{pkgMode}
+{pkgOutput}
+bind:pkgQuery
+bind:pkgRaw
+{pkgRows}
+{runPkgCmd}
+/>
   {:else if activeTab === 'maintenance'}
-    <div class="card module-content-scroll" style="display:flex; flex-direction:column; gap:16px;">
-
-      <!-- DNF Lock Status card -->
-      <div class="maint-card {lockInfo?.locked ? 'maint-card-danger' : lockInfo?.lock_path ? 'maint-card-warning' : 'maint-card-neutral'}">
-        <div class="maint-card-icon {lockInfo?.locked ? 'icon-danger' : lockInfo?.lock_path ? 'icon-warning' : 'icon-success'}">
-          <Lock size={22} />
-        </div>
-        <div class="maint-card-body">
-          <div class="maint-card-title">DNF Lock Status</div>
-          {#if lockLoading}
-            <div class="maint-card-desc">Checking lock status…</div>
-          {:else if lockInfo?.locked}
-            <div class="maint-card-desc" style="color:var(--color-error);">
-              ⚠ DNF is locked by <strong>{lockInfo.process_name}</strong> (PID {lockInfo.pid})
-              at <code style="font-size:11px">{lockInfo.lock_path}</code>
-            </div>
-            <div class="maint-card-desc">Another package operation is running. Wait for it to complete.</div>
-          {:else if lockInfo?.lock_path}
-            <div class="maint-card-desc" style="color:var(--color-warning);">
-              Stale lock file found at <code style="font-size:11px">{lockInfo.lock_path}</code> — owning process is no longer running.
-            </div>
-            <Button variant="outline" size="sm" class="btn-warning" onclick={killLock} disabled={lockKillRunning || !lockInfo}>
-              {#if lockKillRunning}
-                <RefreshCw size={13} class="animate-spin-slow" /> Removing…
-              {:else}
-                <Trash2 size={13} /> Remove Stale Lock
-              {/if}
-            </Button>
-          {:else}
-            <div class="maint-card-desc">No lock — DNF is free to run.</div>
-          {/if}
-        </div>
-      </div>
-
-      <!-- Maintenance actions -->
-      <div style="display:flex; flex-direction:column; gap:12px;">
-
-        <div class="maint-group-label">Clean up</div>
-
-        <!-- Clear Cache -->
-        <div class="maint-card maint-card-neutral">
-          <div class="maint-card-icon icon-danger">
-            <Trash2 size={22} />
-          </div>
-          <div class="maint-card-body">
-            <div class="maint-card-title">Clear DNF Cache</div>
-            {#if maintLastByCmd['dnf clean all']}
-              <div class="maint-card-last">Last run {maintLastByCmd['dnf clean all'].at} · <span class="text-{maintLastByCmd['dnf clean all'].ok ? 'success' : 'error'}">{maintLastByCmd['dnf clean all'].ok ? 'succeeded' : 'failed'}</span></div>
-            {/if}
-            <div class="maint-card-desc">Removes all cached repository data and downloaded packages. Resolves "metadata doesn't match" errors.</div>
-            <Button variant="outline" size="sm" class="btn-danger"
-              onclick={() => confirmMaintenance('dnf clean all', 'dnf_clean_all', 'Are you sure you want to clear the DNF cache?\n\nThis will remove all cached repository data and downloaded packages. A polkit password prompt will appear.')}
-              disabled={maintRunning}>
-              <Trash2 size={13} /> Run dnf clean all
-            </Button>
-          </div>
-        </div>
-
-        <!-- Autoremove -->
-        <div class="maint-card maint-card-neutral">
-          <div class="maint-card-icon icon-warning">
-            <Package size={22} />
-          </div>
-          <div class="maint-card-body">
-            <div class="maint-card-title">Autoremove Unused Packages</div>
-            {#if maintLastByCmd['dnf autoremove']}
-              <div class="maint-card-last">Last run {maintLastByCmd['dnf autoremove'].at} · <span class="text-{maintLastByCmd['dnf autoremove'].ok ? 'success' : 'error'}">{maintLastByCmd['dnf autoremove'].ok ? 'succeeded' : 'failed'}</span></div>
-            {/if}
-            <div class="maint-card-desc">Removes packages installed as dependencies but no longer needed. Review the output carefully before confirming.</div>
-            <Button variant="outline" size="sm" class="btn-warning"
-              onclick={() => confirmMaintenance('dnf autoremove', 'dnf_autoremove', 'Are you sure you want to autoremove unused packages?\n\nWARNING: This can sometimes remove critical packages if dependencies were mismanaged. Review the output carefully. A polkit password prompt will appear.')}
-              disabled={maintRunning}>
-              <Package size={13} /> Run dnf autoremove
-            </Button>
-          </div>
-        </div>
-
-        <div class="maint-group-label">Inspect</div>
-
-        <!-- Check Health -->
-        <div class="maint-card maint-card-neutral">
-          <div class="maint-card-icon icon-success">
-            <CheckCircle size={22} />
-          </div>
-          <div class="maint-card-body">
-            <div class="maint-card-title">Check System Health</div>
-            {#if maintLastByCmd['dnf check']}
-              <div class="maint-card-last">Last run {maintLastByCmd['dnf check'].at} · <span class="text-{maintLastByCmd['dnf check'].ok ? 'success' : 'error'}">{maintLastByCmd['dnf check'].ok ? 'succeeded' : 'failed'}</span></div>
-            {/if}
-            <div class="maint-card-desc">Checks the local RPM database for problems — duplicates, broken dependencies, and missing files.</div>
-            <Button variant="outline" size="sm" onclick={() => runMaintenance('dnf check', 'dnf_check')} disabled={maintRunning}>
-              <CheckCircle size={13} /> Run dnf check
-            </Button>
-          </div>
-        </div>
-
-        <div class="maint-group-label">Refresh</div>
-
-        <!-- Makecache -->
-        <div class="maint-card maint-card-neutral">
-          <div class="maint-card-icon icon-info">
-            <Database size={22} />
-          </div>
-          <div class="maint-card-body">
-            <div class="maint-card-title">Refresh Metadata (Makecache)</div>
-            {#if maintLastByCmd['dnf makecache']}
-              <div class="maint-card-last">Last run {maintLastByCmd['dnf makecache'].at} · <span class="text-{maintLastByCmd['dnf makecache'].ok ? 'success' : 'error'}">{maintLastByCmd['dnf makecache'].ok ? 'succeeded' : 'failed'}</span></div>
-            {/if}
-            <div class="maint-card-desc">Forces DNF to connect to repositories and download the latest package lists and metadata.</div>
-            <Button variant="outline" size="sm" onclick={() => runMaintenance('dnf makecache', 'dnf_makecache_cmd')} disabled={maintRunning}>
-              <Database size={13} /> Run dnf makecache
-            </Button>
-          </div>
-        </div>
-
-      </div>
-
-      {#if maintOutput}
-        {#if maintLast}
-          <div class="maint-last-run">
-            <span>Last run: <strong>{maintLast.name}</strong> at {maintLast.at}</span>
-            <span class="badge {maintLast.ok ? 'badge-success' : 'badge-error'}">{maintLast.ok ? 'Succeeded' : 'Failed'}</span>
-          </div>
-        {/if}
-        <div style="display:flex; flex-direction:column; height:280px; border:1px solid var(--color-border); border-radius:8px; overflow:hidden;">
-          <pre class="plain-text-view">{maintOutput}</pre>
-        </div>
-      {/if}
-    </div>
-
-  <!-- ── DNF Logs Tab ───────────────────────────────────────────────────────── -->
+<DnfMaintenanceTab
+{confirmMaintenance}
+{killLock}
+{lockInfo}
+{lockKillRunning}
+{lockLoading}
+{maintLast}
+{maintLastByCmd}
+{maintOutput}
+{maintRunning}
+{runMaintenance}
+/>
   {:else if activeTab === 'logs'}
-    <div class="dnf-logs-tab">
-      <div class="dnf-log-controls">
-        <SearchBar
-          bind:value={logQuery}
-          count={filteredLogLines.length}
-          total={logLines.length}
-          placeholder="Filter log lines…"
-          style="margin:0; flex:1 1 280px; max-width:460px;"
-        />
-        <FilterChips
-          options={[
-            { id: 'all', label: 'All', count: logLines.filter(line => line.trim()).length },
-            { id: 'error', label: 'Errors' },
-            { id: 'warn', label: 'Warnings' },
-            { id: 'info', label: 'Info' },
-          ]}
-          bind:value={logLevel}
-          label="Filter log lines by severity"
-        />
-        <div class="dnf-log-actions">
-          <Button variant={logRawView ? 'primary' : 'outline'} size="sm" onclick={() => (logRawView = !logRawView)}>
-            {logRawView ? 'Raw' : 'Rows'}
-          </Button>
-          {#if !logRawView}
-            <button
-              type="button"
-              class="dnf-log-icon-btn"
-              class:active={logWrap}
-              onclick={() => (logWrap = !logWrap)}
-              title={logWrap ? 'Wrap long lines (on)' : 'Wrap long lines (off)'}
-              aria-label="Toggle line wrapping"
-              aria-pressed={logWrap}
-            >
-              <WrapText size={14} />
-            </button>
-          {/if}
-          <button
-            type="button"
-            class="dnf-log-icon-btn"
-            onclick={() => { logCurrentPage = totalLogPages; }}
-            title="Jump to the latest page"
-            aria-label="Jump to the latest page"
-            disabled={logCurrentPage === totalLogPages}
-          >
-            <ChevronDown size={14} />
-          </button>
-          <Button variant={logFollow ? 'primary' : 'outline'} size="sm" onclick={toggleLogFollow}>
-            {logFollow ? 'Following' : 'Follow live'}
-          </Button>
-        </div>
-      </div>
-
-      <div class="dnf-log-surface">
-        {#if logRawView}
-          <div class="dnf-log-raw">
-            <CodeEditor value={paginatedLogContent()} readonly={true} height="100%" />
-          </div>
-        {:else if filteredLogLines.length === 0}
-          <div class="dnf-log-empty">
-            <Terminal size={22} />
-            <span>
-              {logLines.length === 0
-                ? 'No log content — /var/log/dnf.log is empty or missing.'
-                : 'No log lines match the current search or severity filter.'}
-            </span>
-            {#if logLines.length > 0}
-              <Button
-                variant="outline"
-                size="sm"
-                onclick={() => { logQuery = ''; logLevel = 'all'; }}
-              >
-                Clear filters
-              </Button>
-            {/if}
-          </div>
-        {:else}
-          <div class="dnf-log-view" class:wrap={logWrap}>
-            {#each visibleLogRows as row, index}
-              <div class="dnf-log-row level-{row.level}">
-                <span class="dnf-log-no" aria-hidden="true">{(logCurrentPage - 1) * logPageSize + index + 1}</span>
-                <span class="dnf-log-time" title={row.stamp}>{row.stamp || '—'}</span>
-                <span class="dnf-log-level">
-                  {#if row.level === 'error'}Error{:else if row.level === 'warn'}Warn{:else}Info{/if}
-                </span>
-                <span class="dnf-log-msg">
-                  {#each highlightSegments(row.message, logQuery.trim()) as part}
-                    {#if part.hit}<mark class="dnf-log-hit">{part.text}</mark>{:else}{part.text}{/if}
-                  {/each}
-                </span>
-                <button
-                  type="button"
-                  class="dnf-log-copy"
-                  title="Copy this line"
-                  onclick={() => { navigator.clipboard.writeText(row.message); uiStore.addToast('Line copied', 'info', 2000); }}
-                >
-                  <Copy size={11} />
-                </button>
-              </div>
-            {/each}
-          </div>
-        {/if}
-
-        <!-- Pagination Toolbar (inside the log surface) -->
-        {#if filteredLogLines.length > 0}
-          <div class="pagination-bar dnf-log-pager">
-            <div class="pagination-info">
-              Showing {(logCurrentPage - 1) * logPageSize + 1}–{Math.min(logCurrentPage * logPageSize, filteredLogLines.length)} of {filteredLogLines.length.toLocaleString()} log lines
-            </div>
-
-            <div class="pagination-controls">
-              <Button variant="outline" size="sm" onclick={() => setLogPage(1)} disabled={logCurrentPage === 1}>
-                &laquo; First
-              </Button>
-              <Button variant="outline" size="sm" onclick={() => setLogPage(logCurrentPage - 1)} disabled={logCurrentPage === 1}>
-                &lsaquo; Prev
-              </Button>
-
-              <span class="pagination-page-indicator">
-                Page <strong>{logCurrentPage}</strong> of <strong>{totalLogPages}</strong>
-              </span>
-
-              <Button variant="outline" size="sm" onclick={() => setLogPage(logCurrentPage + 1)} disabled={logCurrentPage === totalLogPages}>
-                Next &rsaquo;
-              </Button>
-              <Button variant="outline" size="sm" onclick={() => setLogPage(totalLogPages)} disabled={logCurrentPage === totalLogPages}>
-                Last &raquo;
-              </Button>
-
-              <span class="pagination-size">
-                <Select
-                  size="sm"
-                  ariaLabel="Log lines per page"
-                  bind:value={logPageSizeValue}
-                  onchange={() => {
-                    logPageSize = parseInt(logPageSizeValue, 10);
-                    logCurrentPage = 1;
-                  }}
-                >
-                  <option value="50">50 / page</option>
-                  <option value="100">100 / page</option>
-                  <option value="200">200 / page</option>
-                  <option value="500">500 / page</option>
-                </Select>
-              </span>
-            </div>
-          </div>
-        {/if}
-      </div>
-    </div>
+<DnfLogsTab
+{filteredLogLines}
+bind:logCurrentPage
+{logFollow}
+bind:logLevel
+{logLines}
+bind:logPageSize
+bind:logPageSizeValue
+bind:logQuery
+bind:logRawView
+bind:logWrap
+{paginatedLogContent}
+{setLogPage}
+{toggleLogFollow}
+{totalLogPages}
+{visibleLogRows}
+/>
   {/if}
 </div>
 <!-- Right-click menu for a history row: same actions as the Actions column. -->
@@ -1861,804 +1217,45 @@
   items={historyContextItems}
 />
 
-<SideDrawer
-  bind:isOpen={historyDetailOpen}
-  title={historyDetail ? `Transaction #${historyDetail.id}` : 'Transaction'}
-  subtitle="dnf history entry"
-  width="480px"
->
-  {#if historyDetail}
-    <div class="history-detail">
-      <div class="history-detail-row">
-        <span>Command</span>
-        <span style="display:flex; align-items:center; gap:6px; min-width:0;">
-          <code>{historyDetail.command || '—'}</code>
-          {#if historyDetail.command}
-            <button
-              type="button"
-              class="dnf-log-copy"
-              style="opacity:1;"
-              title="Copy the transaction command"
-              onclick={() => { navigator.clipboard.writeText(historyDetail!.command); uiStore.addToast('Command copied', 'info', 2000); }}
-            >
-              <Copy size={11} />
-            </button>
-          {/if}
-        </span>
-      </div>
-      <div class="history-detail-row">
-        <span>Date</span>
-        <strong>{formatToLocalDate(historyDetail.date)}</strong>
-      </div>
-      <div class="history-detail-row">
-        <span>Action</span>
-        <span class="badge {actionBadge(historyDetail.action)}" title={historyDetail.action}>
-          {actionLabel(historyDetail.action)}
-        </span>
-      </div>
-      <div class="history-detail-row">
-        <span>Packages altered</span>
-        <strong>{historyDetail.altered}</strong>
-      </div>
-      <div class="history-detail-packages">
-        <div class="history-detail-subhead">Packages altered</div>
-        {#if historyPackagesLoading}
-          <div class="history-detail-hint">Reading the transaction…</div>
-        {:else if historyPackages.length === 0}
-          <div class="history-detail-hint">dnf did not list packages for this transaction.</div>
-        {:else}
-          {#each historyPackages as pkg}
-            <div class="history-package-row">
-              <span class="badge {actionBadge(pkg.action)}">{pkg.action}</span>
-              <code title={pkg.nevra}>{pkg.nevra}</code>
-              <span class="history-package-repo">{pkg.repo}</span>
-            </div>
-          {/each}
-        {/if}
-      </div>
-
-      <p class="history-detail-hint">
-        A rollback reverts this transaction with `dnf history undo` — review the confirmation before applying it.
-      </p>
-      <Button
-        variant="danger"
-        size="sm"
-        onclick={() => { historyDetailOpen = false; confirmUndo(historyDetail!); }}
-        disabled={undoingId === historyDetail.id}
-      >
-        <Undo2 size={13} /> Roll back this transaction
-      </Button>
-    </div>
-  {/if}
-</SideDrawer>
+<DnfHistoryDrawer
+{actionBadge}
+{actionLabel}
+{confirmUndo}
+{formatToLocalDate}
+{history}
+{historyDetail}
+bind:historyDetailOpen
+{historyPackages}
+{historyPackagesLoading}
+{undoingId}
+/>
 
 <DnfDryRunModal onConfirm={() => selectedUpdates.clear()} />
 
 <style>
-  /* ── Update filters ──────────────────────────────────────────────────── */
-  .update-filters {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    padding: 8px 0 10px;
-    flex-shrink: 0;
-  }
-
-  /* The select defaults to width:100% — in the filter row it has to keep its
-     own width, otherwise it takes the whole row and pushes the other filters
-     onto separate lines. */
-  .update-filters :global(.ui-select-container) {
-    width: 170px;
-    flex: 0 0 auto;
-  }
-
-  .update-filters :global(.search-bar-container) {
-    flex: 0 1 260px;
-    min-width: 170px;
-  }
-
-  .filter-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 30px;
-    padding: 0 10px;
-    border-radius: 6px;
-    border: 1px solid var(--color-border);
-    background: var(--color-bg-input, rgba(255, 255, 255, 0.03));
-    color: var(--color-text-secondary);
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-
-  .filter-toggle:hover {
-    color: var(--color-text-primary);
-    border-color: var(--color-accent);
-  }
-
-  .filter-toggle.active {
-    color: var(--color-accent);
-    border-color: var(--color-accent);
-    background: color-mix(in srgb, var(--color-accent) 12%, transparent);
-  }
-
-  .filter-count {
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    padding: 0 5px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--color-accent) 18%, transparent);
-  }
-
-  .selection-summary {
-    margin-left: auto;
-    font-size: 12px;
-    color: var(--color-text-muted);
-    white-space: nowrap;
-  }
-
-  /* ── Transaction summary ─────────────────────────────────────────────── */
-  .upgrade-summary {
-    display: flex;
-    align-items: center;
-    gap: 18px;
-    padding: 10px 14px;
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    background: var(--color-bg-card);
-    flex-shrink: 0;
-  }
-
-  .summary-item {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-
-  .summary-value {
-    font-family: var(--font-mono);
-    font-size: 15px;
-    font-weight: 700;
-    color: var(--color-text-primary);
-  }
-
-  .summary-item.has-errors .summary-value {
-    color: var(--color-error);
-  }
-
-  .summary-label {
-    font-size: 10.5px;
-    color: var(--color-text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-  }
-
-  .summary-spacer {
-    flex: 1;
-  }
-
-  .summary-filter {
-    height: 28px;
-    padding: 0 10px;
-    border-radius: 6px;
-    border: 1px solid var(--color-border);
-    background: transparent;
-    color: var(--color-text-secondary);
-    font-size: 11.5px;
-    cursor: pointer;
-  }
-
-  .summary-filter:hover {
-    color: var(--color-text-primary);
-    border-color: var(--color-accent);
-  }
-
-  .summary-filter.active {
-    color: var(--color-accent);
-    border-color: var(--color-accent);
-  }
-
-  /* ── Pagination Bar ─────────────────────────────────────────────────── */
-  .pagination-bar {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 8px 14px;
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    background: var(--color-bg-card);
-    flex-shrink: 0;
-  }
-
-  :global(html.light-mode) .pagination-bar {
-    background: #FFFFFF;
-    border-color: #E2E8F0;
-  }
-
-  .pagination-info {
-    font-size: 12px;
-    color: var(--color-text-muted);
-  }
-
-  .pagination-controls {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .pagination-page-indicator {
-    font-size: 12px;
-    padding: 0 6px;
-    color: var(--color-text-primary);
-  }
-
-  .pagination-size {
-    display: inline-flex;
-    width: 116px;
-    flex-shrink: 0;
-  }
-
-  /* ── Upgrade output: live terminal, then the full log ────────────────── */
-  .upgrade-terminal-wrap {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-height: 200px;
-    border: 1px solid rgba(0, 255, 136, 0.1);
-    border-radius: 8px;
-    overflow: hidden;
-    background: #0d0f14;
-    box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.4);
-  }
-
-  .upgrade-terminal-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-shrink: 0;
-    padding: 6px 12px;
-    font-size: 10.5px;
-    font-weight: 600;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: rgba(0, 255, 136, 0.75);
-    background: rgba(255, 255, 255, 0.03);
-    border-bottom: 1px solid rgba(0, 255, 136, 0.12);
-  }
-
-  .upgrade-terminal-hint {
-    font-size: 10px;
-    font-weight: 500;
-    letter-spacing: 0;
-    text-transform: none;
-    color: rgba(255, 255, 255, 0.45);
-  }
-
-  .upgrade-terminal {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    overscroll-behavior: contain;
-    background: transparent;
-    color: #00ff88;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 1.55;
-    padding: 12px 16px;
-    white-space: pre-wrap;
-    word-break: break-all;
-  }
-
-  .upgrade-terminal-jump {
-    position: absolute;
-    right: 14px;
-    bottom: 12px;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 5px 10px;
-    border: 1px solid rgba(0, 255, 136, 0.25);
-    border-radius: 999px;
-    background: #141a22;
-    color: #00ff88;
-    font-family: inherit;
-    font-size: 10.5px;
-    font-weight: 600;
-    cursor: pointer;
-    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
-  }
-
-  .upgrade-terminal-jump:hover {
-    border-color: #00ff88;
-  }
-
-  .upgrade-log-surface {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-height: 200px;
-    border: 1px solid var(--color-border);
-    border-radius: 10px;
-    background: var(--color-bg-card);
-    overflow: hidden;
-  }
-
-  .upgrade-log-toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-shrink: 0;
-    padding: 8px 12px 8px 14px;
-    border-bottom: 1px solid var(--color-border);
-    background: var(--color-bg-surface);
-  }
-
-  .upgrade-log-heading {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .upgrade-log-title {
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--color-text-muted);
-  }
-
-  .upgrade-log-count {
-    font-size: 10.5px;
-    color: var(--color-text-muted);
-    white-space: nowrap;
-  }
-
-  :global(html.light-mode) .upgrade-log-surface {
-    background: #FFFFFF;
-    border-color: #E2E8F0;
-  }
-
-  /* ── Hang warning banner ─────────────────────────────────────────────── */
-  .hang-warning {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 10px 14px;
-    background: rgba(253, 203, 110, 0.1);
-    border: 1px solid rgba(253, 203, 110, 0.25);
-    border-radius: 8px;
-    color: var(--color-warning);
-    font-size: 12px;
-    line-height: 1.5;
-    flex-shrink: 0;
-  }
-
-  /* ── Maintenance cards ───────────────────────────────────────────────── */
-  .maint-card {
-    display: flex;
-    gap: 16px;
-    align-items: flex-start;
-    padding: 16px;
-    border-radius: 10px;
-    border: 1px solid var(--color-border);
-    background: var(--color-bg-card);
-    transition: border-color 0.15s ease;
-  }
-  .maint-card-neutral { border-color: var(--color-border); }
-  .maint-card-danger  { border-color: rgba(239, 68, 68, 0.3); background: rgba(239, 68, 68, 0.04); }
-  .maint-card-warning { border-color: rgba(253, 203, 110, 0.3); background: rgba(253, 203, 110, 0.04); }
-
-  .maint-card-icon {
-    width: 44px;
-    height: 44px;
-    border-radius: 10px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-  .icon-danger  { background: rgba(239, 68, 68, 0.12);   color: var(--color-error); }
-  .icon-warning { background: rgba(253, 203, 110, 0.12); color: var(--color-warning); }
-  .icon-success { background: rgba(0, 210, 211, 0.12);   color: var(--color-success); }
-  .icon-info    { background: rgba(9, 132, 227, 0.12);   color: var(--color-info); }
-
-  .maint-card-body {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .maint-card-title {
-    font-weight: 600;
-    font-size: 13px;
-    color: var(--color-text-primary);
-  }
-  .maint-card-desc {
-    font-size: 12px;
-    color: var(--color-text-secondary);
-    line-height: 1.5;
-    margin-bottom: 4px;
-  }
-
-  /* ── Empty state ──────────────────────────────────────────────────────── */
-  .empty-state {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    text-align: center;
-    gap: 8px;
-    color: var(--color-text-muted);
-  }
-
-  .pkg-results-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 11.5px;
-    color: var(--color-text-muted);
-  }
-
-  .pkg-error {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 10px 12px;
-    border-radius: 8px;
-    background: var(--color-error-muted);
-    color: var(--color-error);
-    font-size: 12px;
-  }
-
-  .pkg-copy {
-    margin-left: 6px;
-    background: transparent;
-    border: none;
-    color: var(--color-text-muted);
-    cursor: pointer;
-    padding: 1px 3px;
-    border-radius: 4px;
-  }
-
-  .pkg-copy:hover {
-    color: var(--color-accent);
-    background: var(--color-bg-hover);
-  }
-
-  .dnf-log-controls {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    /* Its own surface, clearly apart from the log table below. */
-    padding: 8px 10px;
-    border: 1px solid var(--color-border);
-    border-radius: 10px;
-    background: var(--color-bg-card);
-    margin-bottom: 12px;
-  }
-
-  .dnf-log-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-left: auto;
-  }
-
-  .dnf-log-icon-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    border-radius: 6px;
-    border: 1px solid var(--color-border);
-    background: transparent;
-    color: var(--color-text-secondary);
-    cursor: pointer;
-  }
-
-  .dnf-log-icon-btn:hover {
-    background: var(--color-bg-hover);
-    color: var(--color-text-primary);
-  }
-
-  .dnf-log-icon-btn.active {
-    color: var(--color-accent);
-    border-color: var(--color-accent);
-    background: var(--color-accent-muted);
-  }
-
-  .dnf-log-count {
-    font-size: 11px;
-    color: var(--color-text-muted);
-  }
-
-  .history-detail {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .history-detail-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    font-size: 12.5px;
-    color: var(--color-text-muted);
-  }
-
-  .history-detail-row code {
-    max-width: 300px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--color-text-secondary);
-  }
-
-  .history-detail-hint {
-    margin: 4px 0 0;
-    font-size: 11.5px;
-    color: var(--color-text-muted);
-  }
-
-
-  .history-day-row td {
-    padding: 8px 12px;
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    color: var(--color-text-muted);
-    background: var(--color-bg-raised);
-    border-top: 1px solid var(--color-border);
-  }
-
-  .history-detail-packages {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    border-top: 1px solid var(--color-border);
-    padding-top: 12px;
-  }
-
-  .history-detail-subhead {
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--color-text-muted);
-  }
-
-  .history-package-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 11.5px;
-  }
-
-  .history-package-row code {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--color-text-secondary);
-  }
-
-  .history-package-repo {
-    color: var(--color-text-muted);
-    font-size: 10.5px;
-    max-width: 120px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .maint-last-run {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 11.5px;
-    color: var(--color-text-muted);
-    padding: 6px 2px;
-  }
-
-  .dnf-log-surface {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-height: 0;
-    border: 1px solid var(--color-border);
-    border-radius: 10px;
-    background: var(--color-bg-card);
-    overflow: hidden;
-  }
-
-  :global(html.light-mode) .dnf-log-surface {
-    background: #FFFFFF;
-    border-color: #E2E8F0;
-  }
-
-  .dnf-log-raw {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-height: 0;
-    overflow: hidden;
-  }
-
-  .dnf-log-view {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    margin-top: 0;
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-  }
-
-  .dnf-log-pager {
-    flex-shrink: 0;
-    border: 0;
-    border-top: 1px solid var(--color-border);
-    border-radius: 0;
-    background: transparent;
-  }
-
-  .dnf-log-row {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 4px 12px;
-    border-bottom: 1px solid var(--color-border-subtle);
-    border-left: 2px solid transparent;
-  }
-
-  .dnf-log-row:last-child {
-    border-bottom: none;
-  }
-
-  .dnf-log-row.level-error {
-    border-left-color: var(--color-error);
-    background: var(--color-error-muted);
-  }
-
-  .dnf-log-row.level-warn {
-    border-left-color: var(--color-warning);
-    background: var(--color-warning-muted);
-  }
-
-  .dnf-log-no {
-    flex: 0 0 48px;
-    text-align: right;
-    color: var(--color-text-muted);
-    opacity: 0.6;
-    user-select: none;
-  }
-
-  .dnf-log-time {
-    flex: 0 0 172px;
-    color: var(--color-text-muted);
-    white-space: nowrap;
-  }
-
-  .dnf-log-level {
-    flex: 0 0 42px;
-    font-size: 9.5px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--color-text-muted);
-    padding-top: 1px;
-  }
-
-  .dnf-log-row.level-error .dnf-log-level { color: var(--color-error); }
-  .dnf-log-row.level-warn .dnf-log-level { color: var(--color-warning); }
-
-  .dnf-log-msg {
-    flex: 1;
-    min-width: 0;
-    color: var(--color-text-secondary);
-    white-space: pre;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .dnf-log-view.wrap .dnf-log-msg {
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-
-  .dnf-log-copy {
-    flex-shrink: 0;
-    background: transparent;
-    border: none;
-    color: var(--color-text-muted);
-    cursor: pointer;
-    opacity: 0;
-    padding: 0 2px;
-  }
-
-  .dnf-log-row:hover .dnf-log-copy {
-    opacity: 1;
-  }
-
-  /* The tab itself is only a container: no card surface, so the toolbar and
-     the log panel read as two separate surfaces. */
-  .dnf-logs-tab {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-height: 0;
-    gap: 12px;
-    background: transparent;
-    border: 0;
-    padding: 0;
-  }
-
-  .check-age {
+.check-age {
     color: var(--color-text-muted);
     font-size: 11.5px;
   }
-
-  .dnf-log-hit {
-    background: var(--color-accent-muted);
-    color: var(--color-text-primary);
-    border-radius: 2px;
-    padding: 0 1px;
-  }
-
-  .dnf-log-icon-btn:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  .maint-group-label {
-    margin: 6px 0 -2px;
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--color-text-muted);
-  }
-
-  .maint-card-last {
-    font-size: 10.5px;
-    color: var(--color-text-muted);
-    margin-top: 2px;
-  }
-
-  /* ── History date-range popover (same pattern as Journal logs) ────────── */
-  .custom-range-container {
+.custom-range-container {
     position: relative;
     display: inline-block;
     flex-shrink: 0;
   }
-
-  :global(.history-range-select) {
+:global(.history-range-select) {
     width: 130px;
     flex: 0 0 130px;
     transition: width 0.18s ease, flex-basis 0.18s ease;
   }
-
-  :global(.history-range-select.is-custom) {
+:global(.history-range-select.is-custom) {
     width: 250px;
     flex: 0 0 250px;
   }
-
   @media (prefers-reduced-motion: reduce) {
     :global(.history-range-select) { transition: none; }
   }
 
-  .custom-range-popover {
+.custom-range-popover {
     position: absolute;
     top: calc(100% + 6px);
     right: 0;
@@ -2670,22 +1267,19 @@
     padding: 14px;
     box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.25);
   }
-
-  .popover-row {
+.popover-row {
     display: flex;
     flex-direction: column;
     gap: 6px;
   }
-
-  .popover-label {
+.popover-label {
     font-size: 10px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.5px;
     color: var(--color-text-muted);
   }
-
-  .popover-actions {
+.popover-actions {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
@@ -2693,8 +1287,7 @@
     padding-top: 10px;
     border-top: 1px solid var(--color-border-subtle);
   }
-
-  .popover-btn {
+.popover-btn {
     font-family: inherit;
     font-size: 11px;
     font-weight: 600;
@@ -2704,95 +1297,31 @@
     cursor: pointer;
     transition: all 0.15s ease;
   }
-
-  .popover-btn:focus-visible {
+.popover-btn:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;
   }
-
-  .apply-btn {
+.apply-btn {
     background: var(--color-accent);
     color: var(--color-text-on-accent);
   }
-
-  .apply-btn:hover:not(:disabled) {
+.apply-btn:hover:not(:disabled) {
     filter: brightness(1.08);
   }
-
-  .apply-btn:disabled {
+.apply-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
   }
-
-  .cancel-btn {
+.cancel-btn {
     background: var(--color-bg-hover);
     color: var(--color-text-secondary);
   }
-
-  .cancel-btn:hover {
+.cancel-btn:hover {
     background: var(--color-active-bg);
     color: var(--color-text-primary);
   }
-
-  /* The history toolbar carries the most controls; let it wrap instead of
-     clipping the range selector on narrow windows. */
-  .controls-row :global(.tab-actions) {
+.controls-row :global(.tab-actions) {
     flex-wrap: wrap;
     row-gap: 8px;
-  }
-
-  .plain-text-view {
-    flex: 1;
-    min-height: 0;
-    margin: 0;
-    padding: 12px 14px;
-    overflow: auto;
-    background: var(--color-bg-base);
-    color: var(--color-text-secondary);
-    border: 0;
-    border-radius: 0;
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    line-height: 1.55;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-
-  .noop-hint {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 10px 14px;
-    font-size: 12px;
-    line-height: 1.55;
-    color: var(--color-warning);
-    background: color-mix(in srgb, var(--color-warning) 10%, transparent);
-    border: 1px solid color-mix(in srgb, var(--color-warning) 32%, transparent);
-    border-radius: 8px;
-    flex-shrink: 0;
-  }
-
-  .noop-hint :global(svg) {
-    flex-shrink: 0;
-    margin-top: 2px;
-  }
-
-  .dnf-log-empty {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    flex: 1;
-    min-height: 0;
-    padding: 32px;
-    text-align: center;
-    font-size: 12.5px;
-    color: var(--color-text-muted);
-  }
-
-  .dnf-log-empty :global(svg) {
-    color: var(--color-text-muted);
-    opacity: 0.7;
   }
 </style>

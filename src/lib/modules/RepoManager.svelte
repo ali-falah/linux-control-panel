@@ -21,6 +21,8 @@
   import TabGroup from '../components/ui/TabGroup.svelte';
   import CoprBrowser from './CoprBrowser.svelte';
   import { portal } from '../actions/portal.ts';
+  import RepoList from './repo-manager/RepoList.svelte';
+  import RepoEditDrawer from './repo-manager/RepoEditDrawer.svelte';
 
   interface RepoEntry {
     id: string;
@@ -850,202 +852,35 @@
     </div>
   </div>
 
-  <!-- Repo List -->
-  <div class="card repo-table-card" style="padding:0; flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden;">
-    {#if loading}
-      <div style="padding: 16px; display: flex; flex-direction: column; gap: 8px;">
-        <Skeleton height="54px" borderRadius="8px" />
-        <Skeleton height="54px" borderRadius="8px" />
-        <Skeleton height="54px" borderRadius="8px" />
-        <Skeleton height="54px" borderRadius="8px" />
-        <Skeleton height="54px" borderRadius="8px" />
-      </div>
-    {:else if loadError}
-      <EmptyState
-        icon={Database}
-        title="Repository list unavailable"
-        description={loadError}
-        style="border:none; background:transparent;"
-      />
-    {:else if filteredRepos.length === 0}
-      <EmptyState
-        icon={Database}
-        title={filter
-          ? 'No matching repositories'
-          : statusFilter === 'errors'
-            ? 'No repositories need attention'
-            : statusFilter === 'disabled'
-              ? 'No disabled repositories'
-              : statusFilter === 'enabled'
-                ? 'No enabled repositories'
-                : 'No repositories reported'}
-        description={filter
-          ? 'Try a different name, ID, host or file path.'
-          : statusFilter !== 'all'
-            ? 'Nothing matches this filter right now.'
-            : 'dnf5 reports no repositories on this system.'}
-        actionLabel={!filter && statusFilter === 'all' ? 'Add Your First Repo' : ''}
-        onAction={() => (showAddDialog = true)}
-        style="border:none; background:transparent;"
-      />
-    {:else}
-      <Table
-        tableAction={tableFeatures}
-        actionParams={{ sortable: false }}
-        style="border:none; border-radius:0;"
-      >
-        <thead>
-          <tr>
-            <th
-              style="width:36%"
-              class:sort-asc={sortKey === 'name' && sortAsc}
-              class:sort-desc={sortKey === 'name' && !sortAsc}
-              aria-sort={ariaSort('name')}
-            >
-              <button type="button" class="th-sort-btn" onclick={() => sortBy('name')}>
-                Repository <span class="sort-indicator">{sortIndicator('name')}</span>
-              </button>
-            </th>
-            <th
-              style="width:16%"
-              class:sort-asc={sortKey === 'health' && sortAsc}
-              class:sort-desc={sortKey === 'health' && !sortAsc}
-              aria-sort={ariaSort('health')}
-              title="Latency and reachability from the last Validate run"
-            >
-              <button type="button" class="th-sort-btn" onclick={() => sortBy('health')}>
-                Health <span class="sort-indicator">{sortIndicator('health')}</span>
-              </button>
-            </th>
-            <th
-              style="width:28%"
-              class:sort-asc={sortKey === 'source' && sortAsc}
-              class:sort-desc={sortKey === 'source' && !sortAsc}
-              aria-sort={ariaSort('source')}
-            >
-              <button type="button" class="th-sort-btn" onclick={() => sortBy('source')}>
-                Source <span class="sort-indicator">{sortIndicator('source')}</span>
-              </button>
-            </th>
-            <th
-              style="width:10%; text-align:center"
-              class:sort-asc={sortKey === 'enabled' && sortAsc}
-              class:sort-desc={sortKey === 'enabled' && !sortAsc}
-              aria-sort={ariaSort('enabled')}
-            >
-              <button type="button" class="th-sort-btn" style="justify-content:center" onclick={() => sortBy('enabled')}>
-                Enabled <span class="sort-indicator">{sortIndicator('enabled')}</span>
-              </button>
-            </th>
-            <!-- The floating density control of the shared Table sits in this
-                 corner; the header keeps its label for screen readers only. -->
-            <th style="width:10%; text-align:right" aria-label="Actions"></th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each visibleRepos as repo (repo.id)}
-            {@const diag = getDiagnosticForRepo(repo.id, repo.file_path)}
-            {@const source = repoSource(repo)}
-            {@const origin = originBadge(repo)}
-            <tr oncontextmenu={(event) => openRepoContextMenu(event, repo)}>
-              <td>
-                <div class="repo-name" class:off={!repo.enabled} title={repo.name}>
-                  <span class="repo-name-text">{repo.name}</span>
-                  <Badge variant={origin.variant} title={origin.title}>
-                    {origin.text}
-                  </Badge>
-                </div>
-                <div class="repo-id" title={repo.file_path}>{repo.id}</div>
-              </td>
-              <td>
-                {#if diag?.status === 'healthy'}
-                  <Badge variant="success" title={`Mirror responding in ${diag.latency_ms} ms`}>
-                    <CheckCircle2 size={11} /> {diag.latency_ms} ms
-                  </Badge>
-                {:else if diag?.status === 'slow'}
-                  <Badge variant="warning" title={`${diag.error_message || 'Sluggish mirror'} (${diag.latency_ms} ms)`}>
-                    <Zap size={11} /> {diag.latency_ms} ms slow
-                  </Badge>
-                {:else if diag?.status === 'unreachable'}
-                  <Badge variant="error" title={diag.error_message || 'Host unreachable or HTTP error'}>
-                    <AlertTriangle size={11} /> {diag.http_status ? `HTTP ${diag.http_status}` : 'Unreachable'}
-                  </Badge>
-                {:else if diag?.status === 'empty'}
-                  <Badge variant="error" title="Empty 0-byte repository file">
-                    <FileX size={11} /> Empty file
-                  </Badge>
-                {:else if diag?.status === 'corrupted'}
-                  <Badge variant="error" title={diag.error_message || 'Corrupted repository metadata'}>
-                    <ShieldAlert size={11} /> Corrupted
-                  </Badge>
-                {:else}
-                  <span class="health-na" title="Run Validate to probe this mirror">—</span>
-                {/if}
-              </td>
-              <td>
-                <span class="repo-source" title={source.full}>{source.label}</span>
-              </td>
-              <td style="text-align:center">
-                <!-- onclick (spread onto the button) replaces Toggle's own flip, so
-                     the switch shows the state the backend confirmed, not an
-                     optimistic guess that may be reverted on failure. -->
-                <Toggle
-                  checked={repo.enabled}
-                  disabled={togglingId === repo.id}
-                  title={`${repo.enabled ? 'Disable' : 'Enable'} ${repo.id}`}
-                  onclick={() => toggleRepo(repo)}
-                />
-              </td>
-              <td>
-                <div class="row-actions">
-                  <button
-                    type="button"
-                    class="action-btn"
-                    aria-label={`Configure ${repo.id}`}
-                    title="Configure repository"
-                    onclick={() => openEditDrawer(repo)}
-                  >
-                    <Settings size={14} />
-                  </button>
-                  <KebabMenu align="right">
-                    <button class="menu-item" onclick={() => openEditDrawer(repo)}>
-                      <Settings size={14} /> Edit Configuration
-                    </button>
-                    <button class="menu-item" onclick={() => cleanCacheForRepo(repo.id)}>
-                      <RefreshCw size={14} /> Clean Expired Cache
-                    </button>
-                    <button class="menu-item" onclick={() => { openEditDrawer(repo); testSpeeds(); }}>
-                      <Activity size={14} /> Test Mirror Speeds
-                    </button>
-                    <div style="height:1px; background:var(--color-border); margin:4px 0;"></div>
-                    <button
-                      class="menu-item"
-                      style="color: var(--color-error);"
-                      onclick={() => repo.deletable && confirmDeleteRepo(repo)}
-                      disabled={!repo.deletable}
-                      title={repo.deletable ? 'Delete this repository' : deleteBlockReason(repo)}
-                    >
-                      <Trash2 size={14} /> Delete Repository
-                    </button>
-                    {#if ownerPackageRemovable(repo)}
-                      <button
-                        class="menu-item"
-                        style="color: var(--color-error);"
-                        onclick={() => confirmRemoveOwnerPackage(repo)}
-                        title={ownerPackageTip(repo.package_owner!)}
-                      >
-                        <Package size={14} /> {ownerPackageActionLabel}
-                      </button>
-                    {/if}
-                  </KebabMenu>
-                </div>
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </Table>
-      {/if}
-  </div>
+<RepoList
+{ariaSort}
+{cleanCacheForRepo}
+{confirmDeleteRepo}
+{confirmRemoveOwnerPackage}
+{deleteBlockReason}
+{filter}
+{filteredRepos}
+{getDiagnosticForRepo}
+{loadError}
+{loading}
+{openEditDrawer}
+{openRepoContextMenu}
+{originBadge}
+{ownerPackageActionLabel}
+{ownerPackageRemovable}
+{ownerPackageTip}
+{repoSource}
+bind:showAddDialog
+{sortAsc}
+{sortBy}
+{sortIndicator}
+{sortKey}
+{statusFilter}
+{testSpeeds}
+{toggleRepo}
+{togglingId}
+{visibleRepos}
+/>
 {/if}
 </div>
 
@@ -1107,183 +942,30 @@
   </div>
 {/if}
 
-<!-- Edit Repository Drawer -->
-<SideDrawer
-  bind:isOpen={editOpen}
-  title={selectedRepo ? `Repository — ${selectedRepo.name}` : 'Repository'}
-  subtitle={selectedRepo?.id ?? ''}
-  width="550px"
->
-  {#snippet headerActions()}
-    {#if selectedRepo}
-      <Button
-        variant="ghost"
-        size="sm"
-        style="color: var(--color-error);"
-        onclick={() => selectedRepo!.deletable && confirmDeleteRepo(selectedRepo!)}
-        disabled={!selectedRepo.deletable}
-        title={selectedRepo.deletable ? 'Delete this repository' : deleteBlockReason(selectedRepo)}
-      >
-        <Trash2 size={14} /> Delete
-      </Button>
-      {#if selectedRepo && ownerPackageRemovable(selectedRepo)}
-        <Button
-          variant="ghost"
-          size="sm"
-          style="color: var(--color-error);"
-          onclick={() => confirmRemoveOwnerPackage(selectedRepo!)}
-          title={ownerPackageTip(selectedRepo.package_owner!)}
-        >
-          <Package size={14} /> {ownerPackageActionLabel}
-        </Button>
-      {/if}
-      <Button variant="outline" size="sm" onclick={() => (editOpen = false)} disabled={saving}>
-        Cancel
-      </Button>
-      <Button
-        variant="primary"
-        size="sm"
-        onclick={saveRepo}
-        disabled={saving || selectedRepo.system_owned || !editName.trim()}
-      >
-        {saving ? 'Saving…' : 'Save'}
-      </Button>
-    {/if}
-  {/snippet}
-
-  {#if selectedRepo}
-    <div style="display:flex; flex-direction:column; gap:16px; flex:1;">
-
-      <!-- Top info -->
-      <div style="background:rgba(255,255,255,0.02); border:1px solid var(--color-border); border-radius:8px; padding:12px; font-size:12px;">
-        <div style="display:flex; justify-content:space-between; gap:12px;">
-          <span style="color:var(--color-text-muted); flex-shrink:0;">Config File</span>
-          <code style="color:var(--color-text-secondary); text-overflow:ellipsis; overflow:hidden; white-space:nowrap; max-width:320px;" title={selectedRepo.file_path}>
-            {selectedRepo.file_path}
-          </code>
-        </div>
-      </div>
-
-      <!-- Read-only notice for distribution-owned repositories -->
-      {#if selectedRepo.system_owned}
-        <div style="display:flex; align-items:flex-start; gap:8px; background:rgba(255,255,255,0.03); border:1px solid var(--color-border); border-radius:8px; padding:10px 12px; font-size:12px; color:var(--color-text-secondary);">
-          <ShieldAlert size={15} style="color:var(--color-warning); flex-shrink:0; margin-top:1px;" />
-          <span>
-            This repository is provided by your distribution. Its file is read-only here, so the fields below cannot be changed. You can still enable or disable it from the repository list.
-          </span>
-        </div>
-      {/if}
-
-      <!-- Form Inputs -->
-      <div style="display:flex; flex-direction:column; gap:12px;">
-        <div>
-          <label class="form-label" for="repo-name">Display Name</label>
-          <input id="repo-name" class="input" type="text" bind:value={editName} disabled={selectedRepo.system_owned} />
-        </div>
-
-        <div>
-          <label class="form-label" for="repo-baseurl">Base URL (Base Mirror URL)</label>
-          <input id="repo-baseurl" class="input" type="text" bind:value={editBaseurl} placeholder="e.g. http://download.fedoraproject.org/pub/fedora/..." disabled={selectedRepo.system_owned} />
-        </div>
-
-        <div>
-          <label class="form-label" for="repo-metalink">Metalink URL</label>
-          <input id="repo-metalink" class="input" type="text" bind:value={editMetalink} placeholder="e.g. https://mirrors.fedoraproject.org/metalink?repo=..." disabled={selectedRepo.system_owned} />
-        </div>
-
-        <div>
-          <label class="form-label" for="repo-mirrorlist">Mirrorlist URL</label>
-          <input id="repo-mirrorlist" class="input" type="text" bind:value={editMirrorlist} placeholder="e.g. http://mirrors.fedoraproject.org/mirrorlist?repo=..." disabled={selectedRepo.system_owned} />
-        </div>
-
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; align-items:center;">
-          <div>
-            <label class="form-label" for="repo-priority">Priority (1-99, lower is higher)</label>
-            <input id="repo-priority" class="input" type="number" min="1" max="99" bind:value={editPriority} placeholder="99" disabled={selectedRepo.system_owned} />
-          </div>
-
-          <div style="display:flex; flex-direction:column; gap:4px; justify-content:center;">
-            <span class="form-label">GPG Key Verification</span>
-            <div style="display:flex; align-items:center; gap:8px;">
-              <Toggle bind:checked={editGpgcheck} disabled={selectedRepo.system_owned} />
-              <span style="font-size:13px; color:var(--color-text-secondary);">
-                {editGpgcheck ? 'Enabled' : 'Disabled'}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Mirror Latency Speed Test Section -->
-      <div class="card" style="padding:16px; display:flex; flex-direction:column; gap:12px; margin-top:8px;">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <h4 style="margin:0; font-size:14px; font-weight:600; color:var(--color-text-primary); display:flex; align-items:center; gap:6px;">
-            <Activity size={16} style="color:var(--color-accent)" /> Mirror Speed Analyzer
-          </h4>
-          <Button variant="outline" size="sm" onclick={testSpeeds} disabled={testingSpeeds || (!editBaseurl && !editMetalink && !editMirrorlist)}>
-            {#if testingSpeeds}
-              <RefreshCw size={12} class="animate-spin-slow" /> Testing...
-            {:else}
-              Run speed test
-            {/if}
-          </Button>
-        </div>
-
-        {#if testingSpeeds}
-          <div style="display:flex; align-items:center; justify-content:center; padding:12px; color:var(--color-text-muted); font-size:12px; gap:8px;">
-            <RefreshCw size={14} class="animate-spin-slow" /> Pinging connection latency of available repository mirrors...
-          </div>
-        {:else if speedResults.length > 0}
-          <div class="table-wrap" style="max-height:160px; overflow-y:auto; border-radius:6px;">
-            <table>
-              <thead>
-                <tr>
-                  <th>Mirror Host URL</th>
-                  <th style="width:100px; text-align:center">Latency</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each speedResults as res, index}
-                  <tr>
-                    <td class="mono-col" style="max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title={res.url}>
-                      {res.url}
-                    </td>
-                    <td style="text-align:center">
-                      {#if res.speed_ms !== null}
-                        <span class="badge {index === 0 ? 'badge-success' : res.speed_ms < 150 ? 'badge-info' : 'badge-warning'}">
-                          {res.speed_ms} ms
-                        </span>
-                      {:else}
-                        <span class="badge badge-error">offline</span>
-                      {/if}
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        {:else}
-          <div style="text-align:center; padding:8px; color:var(--color-text-muted); font-size:12px;">
-            Run a speed test to evaluate mirror latencies and connection speeds.
-          </div>
-        {/if}
-      </div>
-
-    </div>
-  {/if}
-</SideDrawer>
+<RepoEditDrawer
+{confirmDeleteRepo}
+{confirmRemoveOwnerPackage}
+{deleteBlockReason}
+bind:editBaseurl
+bind:editGpgcheck
+bind:editMetalink
+bind:editMirrorlist
+bind:editName
+bind:editOpen
+bind:editPriority
+{ownerPackageActionLabel}
+{ownerPackageRemovable}
+{ownerPackageTip}
+{saveRepo}
+{saving}
+{selectedRepo}
+{speedResults}
+{testSpeeds}
+{testingSpeeds}
+/>
 
 <style>
-  .form-label {
-    display: block;
-    font-size: 12px;
-    margin-bottom: 4px;
-    color: var(--color-text-secondary);
-    font-weight: 500;
-  }
-
-  /* One-line probe result; only rendered when a probe found problems. */
-  .diagnostics-alert {
+.diagnostics-alert {
     display: flex;
     align-items: center;
     gap: 10px;
@@ -1295,76 +977,17 @@
     font-size: 12px;
     color: var(--color-text-secondary);
   }
-
-  .diagnostics-alert strong {
+.diagnostics-alert strong {
     color: var(--color-text-primary);
     font-weight: 600;
   }
-
-  .diagnostics-detail {
+.diagnostics-detail {
     color: var(--color-text-muted);
   }
-
-  .diagnostics-actions {
+.diagnostics-actions {
     margin-left: auto;
     display: flex;
     align-items: center;
     gap: 8px;
-  }
-
-  .repo-name {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    font-weight: 600;
-    color: var(--color-text-primary);
-  }
-
-  .repo-name.off {
-    color: var(--color-text-muted);
-  }
-
-  .repo-name-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .repo-id {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: var(--color-text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .repo-source {
-    display: block;
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: var(--color-text-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .row-actions {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 2px;
-  }
-
-  .health-na {
-    color: var(--color-text-muted);
-  }
-
-  /* Table owns its column widths: without a fixed layout the nowrap names and
-     ids force the table past the card and push every other column off-screen. */
-  :global(.repo-table-card table) {
-    table-layout: fixed;
-    width: 100%;
   }
 </style>
