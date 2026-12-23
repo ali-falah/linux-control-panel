@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Copy, Info, Layers, Play, RefreshCcw, RotateCw, Square, Terminal, Trash2, Zap } from '@lucide/svelte';
+  import { Copy, Globe, Info, Layers, Play, RefreshCcw, RotateCw, Square, Terminal, Trash2, Zap } from '@lucide/svelte';
   import type { Pm2Process } from './types';
 
   let {
@@ -8,6 +8,7 @@
     openLogsForProcess,
     handleSelectProcess,
     copyPm2Command,
+    exposeViaNginx,
     handleProcessAction,
     openScaleModal,
     promptFlushLogs,
@@ -18,6 +19,7 @@
     openLogsForProcess: (proc: Pm2Process) => void;
     handleSelectProcess: (id: number, openDetails?: boolean) => void;
     copyPm2Command: (proc: Pm2Process) => void | Promise<void>;
+    exposeViaNginx?: (proc: Pm2Process) => void;
     handleProcessAction: (action: string, target: string | number, confirmed?: boolean) => unknown;
     openScaleModal: (proc: Pm2Process) => void;
     promptFlushLogs: (proc?: Pm2Process | null) => void;
@@ -53,6 +55,12 @@
       <Copy size={14} class="text-accent" />
       <span>Copy pm2 command</span>
     </button>
+    {#if exposeViaNginx}
+      <button class="ctx-item" role="menuitem" onclick={() => { const proc = procContextMenu.process!; closeProcessContextMenu(); exposeViaNginx(proc); }}>
+        <Globe size={14} class="text-accent" />
+        <span>Expose via Nginx…</span>
+      </button>
+    {/if}
 
     <div class="ctx-sep"></div>
 

@@ -41,6 +41,27 @@
   import NginxLogsTab from './nginx/NginxLogsTab.svelte';
   import NginxAnalyticsTab from './nginx/NginxAnalyticsTab.svelte';
   import NginxSslTab from './nginx/NginxSslTab.svelte';
+  import { extractLocalProxyPort, extractPm2Port } from './pm2/pm2Format';
+  import type {
+    NewSiteConfig,
+    NginxBackup,
+    NginxConfigFile,
+    NginxDiffLine,
+    NginxInstallInfo,
+    NginxLogAnalytics,
+    NginxServiceAction,
+    NginxServiceActionItem,
+    NginxServiceStatus,
+    NginxSite,
+    NginxSiteSortKey,
+    NginxStats,
+    NginxTab,
+    NginxTestResult,
+    ParsedLogEntry,
+    Pm2ProxyItem,
+    SslCert,
+    WwwEntry,
+  } from './nginx/types';
 
   let aiNginxPrompt = $state('');
   let showAiNginxPromptBox = $state(false);
@@ -52,58 +73,11 @@
     aiNginxPrompt = '';
   }
 
-  // ─── Types ────────────────────────────────────────────────────────────────
-
-  interface NginxInstallInfo { installed: boolean; version: string; }
-  interface NginxServiceStatus { active: boolean; status: string; since: string; sub_state: string; }
-  interface NginxTestResult { passed: boolean; output: string; timestamp: string; needs_admin: boolean; }
-  interface NginxSite {
-    name: string;
-    path: string;
-    enabled: boolean;
-    source: string;
-    domains?: string[];
-    ports?: string[];
-    proxies?: string[];
-    has_ssl?: boolean;
-    access_log?: string | null;
-    error_log?: string | null;
-  }
-  interface NginxStats { sites_available: number; sites_enabled: number; sites_disabled: number; }
-  interface NginxConfigFile { name: string; path: string; source: string; }
-  interface NginxBackup { original_path: string; backup_path: string; timestamp: string; filename: string; }
-  interface WwwEntry { name: string; path: string; is_dir: boolean; size: number; modified: string; children: WwwEntry[]; }
-  interface SslCert { domain: string; cert_path: string; expiry: string; days_until_expiry: number; status: string; }
-  interface NewSiteConfig {
-    server_name: string; root_dir: string; port: number; is_proxy: boolean;
-    proxy_url: string; index_file: string; enable_404: boolean; enable_50x: boolean;
-  }
-  interface NginxLogAnalytics {
-    total_requests: number;
-    unique_ips: number;
-    total_bytes_sent: number;
-    status_2xx: number;
-    status_3xx: number;
-    status_4xx: number;
-    status_5xx: number;
-    success_rate: number;
-    error_rate: number;
-    top_ips: [string, number][];
-    top_paths: [string, number][];
-    top_referrers: [string, number][];
-    top_user_agents: [string, number][];
-    top_methods: [string, number][];
-    hourly_traffic: [string, number][];
-    sample_lines: number;
-    first_entry: string;
-    last_entry: string;
-  }
-
   // ─── State ────────────────────────────────────────────────────────────────
 
-  let activeTab = $state<'overview'|'sites'|'editor'|'www'|'logs'|'analytics'|'ssl'>(
+  let activeTab = $state<NginxTab>(
     uiStore.targetSubTab && ['overview', 'sites', 'editor', 'www', 'logs', 'analytics', 'ssl'].includes(uiStore.targetSubTab)
-      ? (uiStore.targetSubTab as any)
+      ? (uiStore.targetSubTab as NginxTab)
       : 'overview'
   );
   if (uiStore.targetSubTab && ['overview', 'sites', 'editor', 'www', 'logs', 'analytics', 'ssl'].includes(uiStore.targetSubTab)) {
@@ -162,23 +136,22 @@
     !proxyConfigErrors.domain && !proxyConfigErrors.target_ip && !proxyConfigErrors.target_port
   );
 
-  interface Pm2ProxyItem {
-    pm_id: number;
-    name: string;
-    status: string;
-    pid?: number;
-    script_path?: string;
-    env_vars?: Record<string, string>;
-  }
   let pm2ProcessesForProxy = $state<Pm2ProxyItem[]>([]);
   let loadingPm2Processes = $state(false);
+  let pm2LoadedOnce = false;
 
   function extractPortFromPm2(p: Pm2ProxyItem): string {
-    if (p.env_vars) {
-      const portVal = p.env_vars['PORT'] || p.env_vars['port'] || p.env_vars['APP_PORT'] || p.env_vars['SERVER_PORT'] || p.env_vars['HTTP_PORT'];
-      if (portVal && !isNaN(Number(portVal))) return String(portVal);
-    }
-    return '3000';
+    return extractPm2Port(p) ?? '3000';
+  }
+
+  function findPm2ForProxy(target: string): Pm2ProxyItem | null {
+    const port = extractLocalProxyPort(target);
+    if (!port) return null;
+    return pm2ProcessesForProxy.find((p) => extractPm2Port(p) === port) ?? null;
+  }
+
+  function jumpToPm2Process(proc: Pm2ProxyItem) {
+    uiStore.navigateTo('pm2-manager', 'fleet', { pmId: proc.pm_id });
   }
 
   async function fetchPm2ProcessesForProxy() {
@@ -191,12 +164,14 @@
         status: p.status,
         pid: p.pid,
         script_path: p.script_path,
+        args: p.args,
         env_vars: p.env_vars
       }));
     } catch {
       pm2ProcessesForProxy = [];
     } finally {
       loadingPm2Processes = false;
+      pm2LoadedOnce = true;
     }
   }
 
@@ -230,7 +205,7 @@
   });
 
   $effect(() => {
-    if (showProxyWizard) {
+    if (showProxyWizard || (activeTab === 'sites' && !pm2LoadedOnce)) {
       fetchPm2ProcessesForProxy();
     }
   });
@@ -248,12 +223,7 @@
   let stats = $state<NginxStats | null>(null);
   let statsLoading = $state(false);
   let serviceLoading = $state(false);
-  const nginxServiceActions: Array<{
-    action: 'start' | 'stop' | 'restart' | 'reload';
-    label: string;
-    danger: boolean;
-    icon: LucideIcon;
-  }> = [
+  const nginxServiceActions: NginxServiceActionItem[] = [
     { action: 'start', label: 'Start', danger: false, icon: Play },
     { action: 'stop', label: 'Stop', danger: true, icon: Square },
     { action: 'restart', label: 'Restart', danger: false, icon: RotateCcw },
@@ -418,29 +388,6 @@
   }
 
   let expandedLogIndex = $state<number | null>(null);
-
-  interface ParsedLogEntry {
-    raw: string;
-    type: 'access' | 'error' | 'generic';
-    ip?: string;
-    timestamp?: string;
-    formattedTime?: string;
-    date?: Date | null;
-    method?: string;
-    path?: string;
-    httpVersion?: string;
-    status?: number;
-    statusCategory?: '2xx' | '3xx' | '4xx' | '5xx' | 'other';
-    statusText?: string;
-    bytes?: number;
-    formattedSize?: string;
-    referer?: string;
-    userAgent?: string;
-    clientBrowser?: string;
-    logLevel?: 'error' | 'warn' | 'crit' | 'notice' | 'info' | 'alert' | 'emerg';
-    errorMessage?: string;
-    pid?: string;
-  }
 
   function parseLogDate(rawTime: string): Date | null {
     if (!rawTime) return null;
@@ -1322,7 +1269,7 @@
   }
 
   // Diff helper
-  function getDiff(): { type: 'add'|'remove'|'same'; text: string }[] {
+  function getDiff(): NginxDiffLine[] {
     const oldLines = savedContent.split('\n');
     const newLines = editorContent.split('\n');
     const result: { type: 'add'|'remove'|'same'; text: string }[] = [];
@@ -2254,7 +2201,9 @@
         <NginxSitesTab
           {confirmDeleteSite}
           {filteredSites}
+          {findPm2ForProxy}
           {handleSiteContextMenu}
+          {jumpToPm2Process}
           {jumpToSiteLogs}
           {loadSites}
           {openCloneModal}
@@ -2563,41 +2512,81 @@
 </SideDrawer>
 
 <!-- ══ SITE INSPECTOR DRAWER ═════════════════════════════════════════════════ -->
-<SideDrawer bind:isOpen={showInspectDrawer} title="Site Inspector — {inspectingSite?.name || 'Config'}" width="680px">
+<SideDrawer bind:isOpen={showInspectDrawer} title="Site Inspector — {inspectingSite?.name || 'Config'}" width="720px">
   {#if inspectingSite}
-    <div style="display:flex; flex-direction:column; gap:16px; padding-top:4px;">
-      <!-- Metadata Bar -->
+    <div class="inspect-drawer-body">
+      <!-- Metadata Summary Card -->
       <div class="inspect-meta-card">
+        <div class="inspect-meta-row inspect-meta-status-row">
+          <span class="inspect-label">Status</span>
+          <div class="inspect-badges">
+            <span class="badge {inspectingSite.enabled ? 'badge-success' : 'badge-muted'}">
+              {inspectingSite.enabled ? 'Enabled' : 'Disabled'}
+            </span>
+            <span class="badge badge-muted">{inspectingSite.source}</span>
+            {#if inspectingSite.has_ssl}
+              <span class="badge badge-success"><Lock size={10} /> SSL</span>
+            {:else}
+              <span class="badge badge-warning">HTTP only</span>
+            {/if}
+            {#if inspectingSite.ports && inspectingSite.ports.length > 0}
+              <span class="badge badge-outline">Ports: {inspectingSite.ports.join(', ')}</span>
+            {/if}
+          </div>
+        </div>
+
         <div class="inspect-meta-row">
-          <span class="inspect-label">File Path:</span>
-          <code class="inspect-path-code">{inspectingSite.path}</code>
-          <button 
-            type="button" 
-            class="inspect-copy-icon-btn" 
-            title="Copy path"
-            onclick={() => { navigator.clipboard.writeText(inspectingSite!.path); uiStore.addToast('Copied path', 'info'); }}
-          >
-            <Copy size={12} />
-          </button>
+          <span class="inspect-label">File Path</span>
+          <div class="inspect-path-row">
+            <code class="inspect-path-code">{inspectingSite.path}</code>
+            <button
+              type="button"
+              class="inspect-copy-icon-btn"
+              title="Copy file path"
+              aria-label="Copy file path"
+              onclick={() => { navigator.clipboard.writeText(inspectingSite!.path); uiStore.addToast('Copied path', 'info'); }}
+            >
+              <Copy size={12} />
+            </button>
+          </div>
         </div>
 
         {#if inspectingSite.domains && inspectingSite.domains.length > 0}
-          <div class="inspect-meta-row">
-            <span class="inspect-label">Domains:</span>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <div class="inspect-meta-row inspect-meta-top">
+            <span class="inspect-label">Domains</span>
+            <div class="inspect-pill-list">
               {#each inspectingSite.domains as dom}
-                <span class="site-meta-pill domain"><Globe size={11} /> {dom}</span>
+                <span class="inspect-pill domain" title={dom}>
+                  <Globe size={11} />
+                  <span>{dom}</span>
+                </span>
               {/each}
             </div>
           </div>
         {/if}
 
         {#if inspectingSite.proxies && inspectingSite.proxies.length > 0}
-          <div class="inspect-meta-row">
-            <span class="inspect-label">Proxy Pass:</span>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <div class="inspect-meta-row inspect-meta-top">
+            <span class="inspect-label">Proxy Pass</span>
+            <div class="inspect-pill-list">
               {#each inspectingSite.proxies as prx}
-                <span class="site-meta-pill proxy"><ArrowUpRight size={11} /> {prx}</span>
+                {@const pm2Match = findPm2ForProxy(prx)}
+                {#if pm2Match}
+                  <button
+                    type="button"
+                    class="inspect-pill proxy pm2-linked"
+                    title={`Open PM2 app "${pm2Match.name}" (${pm2Match.status})`}
+                    onclick={() => { showInspectDrawer = false; jumpToPm2Process(pm2Match); }}
+                  >
+                    <ArrowUpRight size={11} />
+                    <span>{prx} · {pm2Match.name}</span>
+                  </button>
+                {:else}
+                  <span class="inspect-pill proxy" title={prx}>
+                    <ArrowUpRight size={11} />
+                    <span>{prx}</span>
+                  </span>
+                {/if}
               {/each}
             </div>
           </div>
@@ -2606,55 +2595,66 @@
 
       <!-- Inspector Action Toolbar -->
       <div class="inspect-toolbar">
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <Button variant="primary" class="btn-sm" onclick={() => { showInspectDrawer = false; openSiteInEditor(inspectingSite!); }}>
+        <div class="inspect-toolbar-group">
+          <Button variant="primary" size="xs" onclick={() => { showInspectDrawer = false; openSiteInEditor(inspectingSite!); }}>
             <FileCode size={12} />
             <span>Open in Full Editor</span>
           </Button>
-          <Button variant="outline" class="btn-sm" onclick={() => { showInspectDrawer = false; openCloneModal(inspectingSite!); }}>
+          <Button variant="outline" size="xs" onclick={() => { showInspectDrawer = false; openCloneModal(inspectingSite!); }}>
             <Copy size={12} />
             <span>Clone Site</span>
           </Button>
-          <Button variant="outline" class="btn-sm" onclick={() => { showInspectDrawer = false; jumpToSiteLogs(inspectingSite!, 'analytics'); }}>
+          <Button variant="outline" size="xs" onclick={() => { showInspectDrawer = false; jumpToSiteLogs(inspectingSite!, 'analytics'); }}>
             <BarChart2 size={12} />
             <span>View Logs</span>
           </Button>
         </div>
 
-        <div style="display:flex; gap:6px;">
-          <button 
-            type="button" 
-            class="reader-tool-btn" 
-            class:active={inspectWrapLines} 
+        <div class="inspect-toolbar-group">
+          <Button
+            variant={inspectWrapLines ? 'primary' : 'outline'}
+            size="xs"
             onclick={() => inspectWrapLines = !inspectWrapLines}
             title="Toggle word wrap"
           >
             <WrapText size={12} />
             <span>Wrap</span>
-          </button>
-          <button 
-            type="button" 
-            class="reader-tool-btn" 
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
             onclick={() => { navigator.clipboard.writeText(inspectingContent); uiStore.addToast('Copied config to clipboard', 'info'); }}
             title="Copy full configuration"
           >
             <Copy size={12} />
             <span>Copy</span>
-          </button>
+          </Button>
         </div>
       </div>
 
-      <!-- Config Code Viewport with Gutter -->
+      <!-- Config Code Viewport with Side-by-Side Gutter -->
       {#if inspectingLoading}
         <div class="center-state" style="padding:60px 0;"><div class="spinner"></div></div>
       {:else}
         {@const lines = (inspectingContent || '').split('\n')}
-        <div class="file-code-viewport" class:wrap-lines={inspectWrapLines} style="max-height: calc(100vh - 310px); border-radius: 8px; border: 1px solid var(--color-border);">
-          <div class="code-rows-container">
+        <div class="inspect-code-header">
+          <span class="inspect-code-filename">{inspectingSite.path.split('/').pop()}</span>
+          <span class="inspect-code-count">{lines.length} lines</span>
+        </div>
+        <div class="inspect-code-viewport" class:wrap-lines={inspectWrapLines}>
+          <div class="inspect-code-rows">
             {#each lines as line, i}
-              <div class="code-row">
-                <div class="gutter-num" aria-hidden="true">{i + 1}</div>
-                <div class="code-line">{line || '\u00A0'}</div>
+              {@const trimmed = line.trim()}
+              {@const lineKind = trimmed.startsWith('#')
+                ? 'comment'
+                : /^(?:server|location|upstream|http|events|if|types|map)\b.*\{$/.test(trimmed) || trimmed === '}'
+                  ? 'block'
+                  : trimmed.length > 0
+                    ? 'directive'
+                    : 'empty'}
+              <div class="inspect-code-row {lineKind}">
+                <div class="inspect-gutter-num" aria-hidden="true">{i + 1}</div>
+                <div class="inspect-code-line">{line || '\u00A0'}</div>
               </div>
             {/each}
           </div>
@@ -2953,25 +2953,221 @@
   }
 .ni-cmd-label { font-size: 12px; color: var(--color-text-muted); white-space: nowrap; }
 .ni-cmd code { font-family: var(--font-mono); font-size: 13px; color: var(--color-accent-soft); }
+.inspect-drawer-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    height: 100%;
+    min-height: 0;
+  }
 .inspect-meta-card {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
     padding: 12px 14px;
     background: var(--color-bg-raised);
     border: 1px solid var(--color-border);
-    border-radius: 8px;
+    border-radius: 10px;
   }
 .inspect-meta-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     font-size: 12px;
+    min-width: 0;
+  }
+.inspect-meta-row.inspect-meta-top {
+    align-items: flex-start;
+  }
+.inspect-label {
+    min-width: 72px;
+    flex-shrink: 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--color-text-muted);
+    line-height: 22px;
+  }
+.inspect-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+.inspect-path-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
   }
 .inspect-path-code {
     font-family: var(--font-mono);
     font-size: 11.5px;
-    color: var(--color-accent-soft);
+    color: var(--color-accent);
+    background: var(--color-bg-base);
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 5px;
+    padding: 2px 7px;
+    word-break: break-all;
+  }
+.inspect-copy-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--color-text-muted);
+    cursor: pointer;
+    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  }
+.inspect-copy-icon-btn:hover {
+    color: var(--color-text-primary);
+    background: var(--color-bg-hover);
+    border-color: var(--color-border);
+  }
+.inspect-pill-list {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+    flex: 1;
+  }
+.inspect-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-family: var(--font-mono);
+    line-height: 1.45;
+    font-weight: 500;
+    background: var(--color-bg-base);
+    border: 1px solid var(--color-border);
+    color: var(--color-text-secondary);
+  }
+.inspect-pill > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+.inspect-pill.domain {
+    color: var(--color-accent);
+  }
+.inspect-pill.pm2-linked {
+    cursor: pointer;
+    color: var(--color-text-primary);
+    border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-border));
+  }
+.inspect-pill.pm2-linked:hover {
+    border-color: var(--color-accent);
+    background: var(--color-bg-hover);
+  }
+.inspect-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+.inspect-toolbar-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+.inspect-code-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 12px;
+    margin-bottom: -12px;
+    background: var(--color-bg-raised);
+    border: 1px solid var(--color-border);
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    font-size: 11px;
+    font-family: var(--font-mono);
+  }
+.inspect-code-filename {
+    color: var(--color-text-primary);
+    font-weight: 600;
+  }
+.inspect-code-count {
+    color: var(--color-text-muted);
+  }
+.inspect-code-viewport {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    max-height: calc(100vh - 340px);
+    min-height: 220px;
+    background: var(--color-bg-card);
+    border: 1px solid var(--color-border);
+    border-radius: 0 0 8px 8px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.65;
+  }
+.inspect-code-rows {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: fit-content;
+    padding: 6px 0;
+  }
+.inspect-code-row {
+    display: flex;
+    align-items: flex-start;
+    width: 100%;
+    transition: background 0.1s ease;
+  }
+.inspect-code-row:hover {
+    background: var(--color-bg-hover);
+  }
+.inspect-gutter-num {
+    padding: 0 12px 0 8px;
+    min-width: 44px;
+    text-align: right;
+    user-select: none;
+    color: var(--color-text-muted);
+    font-size: 11px;
+    opacity: 0.65;
+    border-right: 1px solid var(--color-border-subtle);
+    background: var(--color-bg-base);
+    flex-shrink: 0;
+    line-height: 1.65;
+    font-variant-numeric: tabular-nums;
+  }
+.inspect-code-line {
+    flex: 1;
+    padding: 0 16px 0 12px;
+    color: var(--color-text-primary);
+    white-space: pre;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.65;
+  }
+.inspect-code-row.comment .inspect-code-line {
+    color: var(--color-text-muted);
+    font-style: italic;
+  }
+.inspect-code-row.block .inspect-code-line {
+    color: var(--color-accent);
+    font-weight: 600;
+  }
+.inspect-code-viewport.wrap-lines .inspect-code-rows {
+    min-width: 0;
+  }
+.inspect-code-viewport.wrap-lines .inspect-code-line {
+    white-space: pre-wrap;
+    word-break: break-word;
   }
 .drawer-banner {
     display: flex;

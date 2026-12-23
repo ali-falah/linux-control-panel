@@ -58,6 +58,40 @@
     addEnvPreset: (key: string, value: string) => void;
     removeEnvRow: (index: number) => void;
   } = $props();
+
+  const launchTemplates = [
+    {
+      label: 'Node.js Server',
+      apply: () => {
+        if (!launchForm.script_path.trim()) launchForm.script_path = 'dist/server.js';
+        launchForm.exec_mode = 'fork';
+        launchForm.instances = 1;
+        launchForm.args = '';
+        launchForm.max_memory_restart = '512M';
+        inferLaunchHints(false, false);
+      },
+    },
+    {
+      label: 'npm run start',
+      apply: () => {
+        launchForm.script_path = 'npm';
+        launchForm.args = 'run start';
+        launchForm.exec_mode = 'fork';
+        launchForm.instances = 1;
+      },
+    },
+    {
+      label: 'Clustered API',
+      apply: () => {
+        if (!launchForm.script_path.trim()) launchForm.script_path = 'dist/main.js';
+        launchForm.exec_mode = 'cluster';
+        launchForm.instances = 2;
+        launchForm.args = '';
+        launchForm.max_memory_restart = '1G';
+        inferLaunchHints(false, false);
+      },
+    },
+  ];
 </script>
 
 {#if showLaunchModal}
@@ -93,6 +127,13 @@
         {#if launchStep === 1}
           <!-- ─── STEP 1: TARGET & SCRIPT ────────────────────────────── -->
           <div class="step-pane">
+            <div class="template-row" role="group" aria-label="Quick start templates">
+              <span class="template-label">Quick template:</span>
+              {#each launchTemplates as tpl}
+                <Button variant="outline" size="xs" onclick={tpl.apply}>{tpl.label}</Button>
+              {/each}
+            </div>
+
             <div class="form-group">
               <label for="script-path-input" class="form-label">Script / Entrypoint Path <span class="text-rose">*</span></label>
               <div class="input-browse-wrap">
@@ -443,6 +484,19 @@
 {/if}
 
 <style>
+  .template-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-bottom: 4px;
+  }
+  .template-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--color-text-muted);
+    margin-right: 2px;
+  }
 /* ═════════════════════════════════════════════════════════════════════════ */ /* MODALS & STEPPER WIZARD */ /* ═════════════════════════════════════════════════════════════════════════ */ .modal-backdrop {
     position: fixed;
     inset: 0;

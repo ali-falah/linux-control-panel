@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Activity, Clock, Copy, Cpu, Eye, FileCode, FileText, HardDrive, KeyRound, Play, RotateCw, Square, Trash2, Zap } from '@lucide/svelte';
+  import { Activity, Clock, Copy, Cpu, Eye, FileCode, FileText, Globe, HardDrive, KeyRound, Play, RotateCw, Square, Trash2, Zap } from '@lucide/svelte';
   import Button from '../../components/ui/Button.svelte';
   import SearchBar from '../../components/ui/SearchBar.svelte';
   import SideDrawer from '../../components/SideDrawer.svelte';
@@ -19,6 +19,7 @@
     systemStatus,
     revealedEnvKeys,
     handleProcessAction,
+    exposeViaNginx,
     promptFlushLogs,
     promptDeleteProcess,
     copyValue,
@@ -34,6 +35,7 @@
     systemStatus: Pm2SystemStatus | null;
     revealedEnvKeys: Set<string>;
     handleProcessAction: (action: string, target: string | number, confirmed?: boolean) => unknown;
+    exposeViaNginx?: (proc: Pm2Process) => void;
     promptFlushLogs: (proc?: Pm2Process | null) => void;
     promptDeleteProcess: (proc: Pm2Process) => void;
     copyValue: (value: string, label: string) => void | Promise<void>;
@@ -94,6 +96,13 @@
             <button class="menu-item" onclick={() => handleProcessAction('start', selectedProcess!.pm_id)}>
               <Play size={14} class="text-emerald" />
               <span>Start Process</span>
+            </button>
+          {/if}
+
+          {#if exposeViaNginx}
+            <button class="menu-item" onclick={() => exposeViaNginx(selectedProcess!)}>
+              <Globe size={14} class="text-accent" />
+              <span>Expose via Nginx…</span>
             </button>
           {/if}
 

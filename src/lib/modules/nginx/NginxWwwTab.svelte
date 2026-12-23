@@ -1,44 +1,36 @@
 <script lang="ts">
-  import SearchBar from '../../components/ui/SearchBar.svelte';
-  import FilterChips from '../../components/ui/FilterChips.svelte';
-  import Select from '../../components/ui/Select.svelte';
-  import TabGroup from '../../components/ui/TabGroup.svelte';
-  import { untrack } from 'svelte';
-  import { tableFeatures } from '../../actions/tableFeatures';
   import Button from '../../components/ui/Button.svelte';
-  import Input from '../../components/ui/Input.svelte';
-  import Card from '../../components/ui/Card.svelte';
-  import Badge from '../../components/ui/Badge.svelte';
-  import Table from '../../components/ui/Table.svelte';
-  import Toggle from '../../components/ui/Toggle.svelte';
-  import DatePicker from '../../components/ui/DatePicker.svelte';
-  import ContextMenu from '../../components/ui/ContextMenu.svelte';
-  import EmptyState from '../../components/ui/EmptyState.svelte';
-
-  import { invoke } from '@tauri-apps/api/core';
-  import { open as openDialog } from '@tauri-apps/plugin-dialog';
-  import { 
-    Server, Activity, Globe, FileCode, FolderOpen, FileText, Shield, 
-    Play, Square, RotateCcw, RefreshCw, CheckCircle, XCircle, AlertTriangle, ShieldAlert,
-    Plus, Trash2, Eye, EyeOff, Upload, FolderPlus, Edit3, Download, Copy, ListFilter, 
-    ChevronRight, ChevronDown, Lock, Clock, ArchiveRestore, Save, BarChart2, 
-    TerminalSquare, Filter, Search, Sparkles, Bot, Zap, TrendingUp, Radio, HardDrive, Compass, Layers, PieChart, ArrowUpRight, WrapText
+  import {
+    FolderOpen, FileText, RefreshCw, Trash2, Upload, FolderPlus,
+    Edit3, Copy, ChevronRight, ChevronDown, WrapText
   } from '@lucide/svelte';
-  import type { LucideIcon } from '@lucide/svelte';
   import { uiStore } from '../../stores/ui.svelte.ts';
-  import { statusStore } from '../../stores/status.svelte.ts';
-  import { aiStore } from '../../stores/aiStore.svelte.ts';
-  import PageHeader from '../../components/PageHeader.svelte';
-  import SideDrawer from '../../components/SideDrawer.svelte';
-  import KebabMenu from '../../components/KebabMenu.svelte';
-  import ConfigDiffModal from '../../components/ConfigDiffModal.svelte';
-  import { portal } from '../../actions/portal.ts';
+  import type { WwwEntry } from './types';
 
-  
+  interface Props {
+    confirmDeleteWww: (entry: WwwEntry) => void;
+    createDir: () => void | Promise<void>;
+    doRename: () => void | Promise<void>;
+    expandedPaths: Set<string>;
+    formatSize: (bytes: number) => string;
+    handleWwwContextMenu: (e: MouseEvent, entry: WwwEntry | null) => void;
+    loadWww: () => void | Promise<void>;
+    newDirName: string;
+    newDirParent: string;
+    renameValue: string;
+    renamingEntry: WwwEntry | null;
+    selectedWwwEntry: WwwEntry | null;
+    showNewDirForm: boolean;
+    uploadFile: (destDir: string) => void | Promise<void>;
+    viewWwwFile: (entry: WwwEntry) => void | Promise<void>;
+    wwwEntries: WwwEntry[];
+    wwwFileContent: string;
+    wwwFileLoading: boolean;
+    wwwLoading: boolean;
+    wwwWrapLines: boolean;
+  }
 
-  type WwwEntry = any;
-
-  let { confirmDeleteWww, createDir, doRename, expandedPaths, formatSize, handleWwwContextMenu, loadWww, newDirName = $bindable(), newDirParent = $bindable(), renameValue = $bindable(), renamingEntry = $bindable(), selectedWwwEntry, showNewDirForm = $bindable(), uploadFile, viewWwwFile, wwwEntries, wwwFileContent, wwwFileLoading, wwwLoading, wwwWrapLines = $bindable() }: any = $props();
+  let { confirmDeleteWww, createDir, doRename, expandedPaths, formatSize, handleWwwContextMenu, loadWww, newDirName = $bindable(), newDirParent = $bindable(), renameValue = $bindable(), renamingEntry = $bindable(), selectedWwwEntry, showNewDirForm = $bindable(), uploadFile, viewWwwFile, wwwEntries, wwwFileContent, wwwFileLoading, wwwLoading, wwwWrapLines = $bindable() }: Props = $props();
 </script>
 
 {#snippet wwwTreeNode(entry: WwwEntry, depth: number)}

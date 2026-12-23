@@ -1,42 +1,21 @@
 <script lang="ts">
-  import SearchBar from '../../components/ui/SearchBar.svelte';
-  import FilterChips from '../../components/ui/FilterChips.svelte';
-  import Select from '../../components/ui/Select.svelte';
-  import TabGroup from '../../components/ui/TabGroup.svelte';
-  import { untrack } from 'svelte';
-  import { tableFeatures } from '../../actions/tableFeatures';
   import Button from '../../components/ui/Button.svelte';
-  import Input from '../../components/ui/Input.svelte';
-  import Card from '../../components/ui/Card.svelte';
-  import Badge from '../../components/ui/Badge.svelte';
-  import Table from '../../components/ui/Table.svelte';
-  import Toggle from '../../components/ui/Toggle.svelte';
-  import DatePicker from '../../components/ui/DatePicker.svelte';
-  import ContextMenu from '../../components/ui/ContextMenu.svelte';
   import EmptyState from '../../components/ui/EmptyState.svelte';
-
-  import { invoke } from '@tauri-apps/api/core';
-  import { open as openDialog } from '@tauri-apps/plugin-dialog';
-  import { 
-    Server, Activity, Globe, FileCode, FolderOpen, FileText, Shield, 
-    Play, Square, RotateCcw, RefreshCw, CheckCircle, XCircle, AlertTriangle, ShieldAlert,
-    Plus, Trash2, Eye, EyeOff, Upload, FolderPlus, Edit3, Download, Copy, ListFilter, 
-    ChevronRight, ChevronDown, Lock, Clock, ArchiveRestore, Save, BarChart2, 
-    TerminalSquare, Filter, Search, Sparkles, Bot, Zap, TrendingUp, Radio, HardDrive, Compass, Layers, PieChart, ArrowUpRight, WrapText
-  } from '@lucide/svelte';
-  import type { LucideIcon } from '@lucide/svelte';
+  import { RefreshCw, AlertTriangle, Copy, Lock } from '@lucide/svelte';
   import { uiStore } from '../../stores/ui.svelte.ts';
-  import { statusStore } from '../../stores/status.svelte.ts';
-  import { aiStore } from '../../stores/aiStore.svelte.ts';
-  import PageHeader from '../../components/PageHeader.svelte';
-  import SideDrawer from '../../components/SideDrawer.svelte';
-  import KebabMenu from '../../components/KebabMenu.svelte';
-  import ConfigDiffModal from '../../components/ConfigDiffModal.svelte';
-  import { portal } from '../../actions/portal.ts';
+  import type { SslCert } from './types';
 
-  
+  interface Props {
+    hasCertbot: boolean;
+    loadSslCerts: () => void | Promise<void>;
+    renewCert: (domain: string) => void | Promise<void>;
+    renewingCert: string | null;
+    sslCerts: SslCert[];
+    sslError: string | null;
+    sslLoading: boolean;
+  }
 
-  let { hasCertbot, loadSslCerts, renewCert, renewingCert, sslCerts, sslError, sslLoading }: any = $props();
+  let { hasCertbot, loadSslCerts, renewCert, renewingCert, sslCerts, sslError, sslLoading }: Props = $props();
 </script>
 
         <div class="tab-section">

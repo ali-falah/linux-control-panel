@@ -250,29 +250,20 @@
           <Clock size={12} /> Activity
           {#if activityLog.length > 0}<span class="activity-count">{activityLog.length}</span>{/if}
         </Button>
-        <Button
-          variant="ghost"
-          size="xs"
-          onclick={promptReloadAll}
-          disabled={onlineApps === 0}
-          title="Zero-downtime reload for all online apps"
-        >
-          <Zap size={12} /> Reload all
-        </Button>
-        <Button
-          variant="ghost"
-          size="xs"
-          onclick={promptStopAll}
-          disabled={onlineApps === 0}
-          title="Stop every online app"
-        >
-          <Square size={12} /> Stop all
-        </Button>
         <KebabMenu align="right" title="Fleet actions">
           <button class="menu-item" onclick={() => handleProcessAction('start', 'all')}>
             <Play size={14} class="text-emerald" />
             <span>Start all</span>
           </button>
+          <button class="menu-item" onclick={promptReloadAll} disabled={onlineApps === 0}>
+            <Zap size={14} class="text-accent" />
+            <span>Reload all</span>
+          </button>
+          <button class="menu-item" onclick={promptStopAll} disabled={onlineApps === 0}>
+            <Square size={14} class="text-amber" />
+            <span>Stop all</span>
+          </button>
+          <div style="height: 1px; background: var(--color-border-subtle); margin: 4px 0;"></div>
           <button class="menu-item" onclick={handleSaveDump}>
             <Save size={14} class="text-accent" />
             <span>Save process list</span>
@@ -300,17 +291,15 @@
 
     {#if dumpInfo && dumpDrift.hasDrift}
       <div class="drift-banner" role="status">
-        <Database size={14} />
+        <Database size={13} />
         <div class="drift-copy">
           <strong>{dumpDrift.noDump ? 'No saved dump yet' : 'Saved dump is out of date'}</strong>
-          <span>
-            {#if dumpDrift.notSaved.length > 0}
-              {dumpDrift.notSaved.length} live app{dumpDrift.notSaved.length === 1 ? '' : 's'} not in the dump.
-            {/if}
-            {#if dumpDrift.notRunning.length > 0}
-              {dumpDrift.notRunning.length} saved app{dumpDrift.notRunning.length === 1 ? '' : 's'} not running.
-            {/if}
-          </span>
+          {#if dumpDrift.notSaved.length > 0}
+            <span>· {dumpDrift.notSaved.length} unsaved</span>
+          {/if}
+          {#if dumpDrift.notRunning.length > 0}
+            <span>· {dumpDrift.notRunning.length} not running</span>
+          {/if}
         </div>
         <div class="drift-actions">
           {#if dumpDrift.notSaved.length > 0 || dumpDrift.noDump}
@@ -481,30 +470,31 @@
   .storm-banner {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 7px 10px;
+    gap: 8px;
+    padding: 5px 10px;
     border-radius: 8px;
-    font-size: 11.5px;
+    font-size: 11px;
     flex-shrink: 0;
     flex-wrap: wrap;
   }.drift-banner {
-    border: 1px solid rgba(245, 158, 11, 0.35);
-    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid rgba(245, 158, 11, 0.3);
+    background: rgba(245, 158, 11, 0.07);
     color: var(--color-warning);
   }.drift-copy,
   .storm-copy {
     display: flex;
-    flex-direction: column;
-    gap: 1px;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
     min-width: 0;
     flex: 1;
   }.drift-copy strong,
   .storm-copy strong {
     color: var(--color-text-primary);
-    font-size: 11.5px;
+    font-size: 11px;
   }.drift-copy span {
     color: var(--color-text-muted);
-    font-size: 10.5px;
+    font-size: 11px;
   }.drift-actions,
   .storm-actions {
     display: flex;

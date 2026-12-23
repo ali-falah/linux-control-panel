@@ -16,7 +16,7 @@
   import Pm2ScaleModal from './pm2/Pm2ScaleModal.svelte';
   import Pm2NewEcosystemModal from './pm2/Pm2NewEcosystemModal.svelte';
   import Pm2ProcessContextMenu from './pm2/Pm2ProcessContextMenu.svelte';
-  import { envIsSensitive, stripAnsi } from './pm2/pm2Format';
+  import { envIsSensitive, extractPm2Port, stripAnsi } from './pm2/pm2Format';
   import type { ParsedLogLine, Pm2Activity, Pm2ActivityTone, Pm2DumpInfo, Pm2EcosystemFile, Pm2LogOverview, Pm2Process, Pm2SavedDumpApp, Pm2StartupStatus, Pm2SystemStatus, ProcessSnapshot } from './pm2/types';
 
   // Active Top Navigation Scope. A GlobalSearch request captured at mount
@@ -591,6 +591,28 @@
     }
     uiStore.targetSubTab = null;
   });
+
+  // Jump straight to a specific PM2 process when navigated from another module (e.g. Nginx).
+  $effect(() => {
+    if (uiStore.activeTab !== 'pm2-manager' || !uiStore.navigationPayload) return;
+    const payload = uiStore.navigationPayload;
+    if (payload.pmId === undefined || processes.length === 0) return;
+    const targetId = Number(payload.pmId);
+    if (processes.some((p) => p.pm_id === targetId)) {
+      activeTab = 'fleet';
+      handleSelectProcess(targetId, true);
+    }
+    uiStore.navigationPayload = null;
+  });
+
+  function exposeViaNginx(proc: Pm2Process) {
+    const port = extractPm2Port(proc) ?? '3000';
+    uiStore.navigateTo('nginx-manager', 'sites', {
+      initialDomain: `${proc.name}.local`,
+      targetIp: '127.0.0.1',
+      targetPort: port,
+    });
+  }
 
   // Keep unsaved ecosystem edits from disappearing on app close or reload.
   // Switching tabs keeps the editor state, so only file switches need a modal.
@@ -1994,6 +2016,7 @@
   {systemStatus}
   {revealedEnvKeys}
   {handleProcessAction}
+  {exposeViaNginx}
   {promptFlushLogs}
   {promptDeleteProcess}
   {copyValue}
@@ -2047,6 +2070,7 @@
   {openLogsForProcess}
   {handleSelectProcess}
   {copyPm2Command}
+  {exposeViaNginx}
   {handleProcessAction}
   {openScaleModal}
   {promptFlushLogs}

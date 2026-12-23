@@ -1,42 +1,24 @@
 <script lang="ts">
-  import SearchBar from '../../components/ui/SearchBar.svelte';
-  import FilterChips from '../../components/ui/FilterChips.svelte';
-  import Select from '../../components/ui/Select.svelte';
-  import TabGroup from '../../components/ui/TabGroup.svelte';
-  import { untrack } from 'svelte';
-  import { tableFeatures } from '../../actions/tableFeatures';
   import Button from '../../components/ui/Button.svelte';
-  import Input from '../../components/ui/Input.svelte';
-  import Card from '../../components/ui/Card.svelte';
-  import Badge from '../../components/ui/Badge.svelte';
-  import Table from '../../components/ui/Table.svelte';
-  import Toggle from '../../components/ui/Toggle.svelte';
-  import DatePicker from '../../components/ui/DatePicker.svelte';
-  import ContextMenu from '../../components/ui/ContextMenu.svelte';
-  import EmptyState from '../../components/ui/EmptyState.svelte';
+  import { FileCode, AlertTriangle, Save } from '@lucide/svelte';
+  import type { NginxConfigFile, NginxDiffLine, NginxSite } from './types';
 
-  import { invoke } from '@tauri-apps/api/core';
-  import { open as openDialog } from '@tauri-apps/plugin-dialog';
-  import { 
-    Server, Activity, Globe, FileCode, FolderOpen, FileText, Shield, 
-    Play, Square, RotateCcw, RefreshCw, CheckCircle, XCircle, AlertTriangle, ShieldAlert,
-    Plus, Trash2, Eye, EyeOff, Upload, FolderPlus, Edit3, Download, Copy, ListFilter, 
-    ChevronRight, ChevronDown, Lock, Clock, ArchiveRestore, Save, BarChart2, 
-    TerminalSquare, Filter, Search, Sparkles, Bot, Zap, TrendingUp, Radio, HardDrive, Compass, Layers, PieChart, ArrowUpRight, WrapText
-  } from '@lucide/svelte';
-  import type { LucideIcon } from '@lucide/svelte';
-  import { uiStore } from '../../stores/ui.svelte.ts';
-  import { statusStore } from '../../stores/status.svelte.ts';
-  import { aiStore } from '../../stores/aiStore.svelte.ts';
-  import PageHeader from '../../components/PageHeader.svelte';
-  import SideDrawer from '../../components/SideDrawer.svelte';
-  import KebabMenu from '../../components/KebabMenu.svelte';
-  import ConfigDiffModal from '../../components/ConfigDiffModal.svelte';
-  import { portal } from '../../actions/portal.ts';
+  interface Props {
+    configSaving: boolean;
+    configs: NginxConfigFile[];
+    editorContent: string;
+    editorLoading: boolean;
+    getDiff: () => NginxDiffLine[];
+    hasChanges: () => boolean;
+    saveConfig: () => void | Promise<void>;
+    selectConfig: (cfg: NginxConfigFile) => void | Promise<void>;
+    selectedConfig: NginxConfigFile | null;
+    showDiff: boolean;
+    sites: NginxSite[];
+    wordWrap: boolean;
+  }
 
-  
-
-  let { configSaving, configs, editorContent = $bindable(), editorLoading, getDiff, hasChanges, saveConfig, selectConfig, selectedConfig, showDiff = $bindable(), sites, wordWrap = $bindable() }: any = $props();
+  let { configSaving, configs, editorContent = $bindable(), editorLoading, getDiff, hasChanges, saveConfig, selectConfig, selectedConfig, showDiff = $bindable(), sites, wordWrap = $bindable() }: Props = $props();
 </script>
 
         <div class="editor-layout">

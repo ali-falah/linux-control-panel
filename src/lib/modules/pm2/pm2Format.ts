@@ -83,3 +83,53 @@ export function formatActivityTime(time: number): string {
     second: '2-digit',
   });
 }
+
+const PORT_ENV_KEYS = ['PORT', 'port', 'APP_PORT', 'SERVER_PORT', 'HTTP_PORT'] as const;
+
+function isValidPort(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  if (num < 1 || num > 65535) return null;
+  return String(num);
+}
+
+/**
+ * Best-effort local port extraction from a PM2 process's env vars or CLI args.
+ * Single source of truth shared by PM2 Manager and Nginx Manager.
+ */
+export function extractPm2Port(proc: {
+  env_vars?: Record<string, string>;
+  args?: string[];
+}): string | null {
+  if (proc.env_vars) {
+    for (const key of PORT_ENV_KEYS) {
+      const port = isValidPort(proc.env_vars[key]);
+      if (port) return port;
+    }
+  }
+  if (proc.args && proc.args.length > 0) {
+    for (let i = 0; i < proc.args.length; i++) {
+      const arg = proc.args[i];
+      const eqMatch = arg.match(/^(?:--port|-p)=(\d+)$/);
+      if (eqMatch) {
+        const port = isValidPort(eqMatch[1]);
+        if (port) return port;
+      }
+      if ((arg === '--port' || arg === '-p') && i + 1 < proc.args.length) {
+        const port = isValidPort(proc.args[i + 1]);
+        if (port) return port;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts the port from a loopback proxy_pass target (127.0.0.1, localhost, [::1]).
+ */
+export function extractLocalProxyPort(target: string): string | null {
+  const match = target.match(/(?:https?:\/\/)?(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)/i);
+  return match ? isValidPort(match[1]) : null;
+}

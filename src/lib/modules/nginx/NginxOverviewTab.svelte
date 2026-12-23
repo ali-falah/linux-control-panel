@@ -1,42 +1,53 @@
 <script lang="ts">
-  import SearchBar from '../../components/ui/SearchBar.svelte';
-  import FilterChips from '../../components/ui/FilterChips.svelte';
-  import Select from '../../components/ui/Select.svelte';
-  import TabGroup from '../../components/ui/TabGroup.svelte';
-  import { untrack } from 'svelte';
-  import { tableFeatures } from '../../actions/tableFeatures';
   import Button from '../../components/ui/Button.svelte';
-  import Input from '../../components/ui/Input.svelte';
-  import Card from '../../components/ui/Card.svelte';
-  import Badge from '../../components/ui/Badge.svelte';
-  import Table from '../../components/ui/Table.svelte';
-  import Toggle from '../../components/ui/Toggle.svelte';
-  import DatePicker from '../../components/ui/DatePicker.svelte';
-  import ContextMenu from '../../components/ui/ContextMenu.svelte';
-  import EmptyState from '../../components/ui/EmptyState.svelte';
-
-  import { invoke } from '@tauri-apps/api/core';
-  import { open as openDialog } from '@tauri-apps/plugin-dialog';
-  import { 
-    Server, Activity, Globe, FileCode, FolderOpen, FileText, Shield, 
-    Play, Square, RotateCcw, RefreshCw, CheckCircle, XCircle, AlertTriangle, ShieldAlert,
-    Plus, Trash2, Eye, EyeOff, Upload, FolderPlus, Edit3, Download, Copy, ListFilter, 
-    ChevronRight, ChevronDown, Lock, Clock, ArchiveRestore, Save, BarChart2, 
-    TerminalSquare, Filter, Search, Sparkles, Bot, Zap, TrendingUp, Radio, HardDrive, Compass, Layers, PieChart, ArrowUpRight, WrapText
+  import {
+    Server, Activity, Globe, FileCode, FolderOpen, FileText,
+    RefreshCw, CheckCircle, XCircle, AlertTriangle, ShieldAlert,
+    Plus, Copy, Lock, TerminalSquare, Zap, ArrowUpRight
   } from '@lucide/svelte';
-  import type { LucideIcon } from '@lucide/svelte';
   import { uiStore } from '../../stores/ui.svelte.ts';
-  import { statusStore } from '../../stores/status.svelte.ts';
-  import { aiStore } from '../../stores/aiStore.svelte.ts';
-  import PageHeader from '../../components/PageHeader.svelte';
-  import SideDrawer from '../../components/SideDrawer.svelte';
-  import KebabMenu from '../../components/KebabMenu.svelte';
-  import ConfigDiffModal from '../../components/ConfigDiffModal.svelte';
-  import { portal } from '../../actions/portal.ts';
+  import type {
+    NewSiteConfig,
+    NginxInstallInfo,
+    NginxServiceAction,
+    NginxServiceActionItem,
+    NginxServiceStatus,
+    NginxSite,
+    NginxStats,
+    NginxTab,
+    NginxTestResult,
+    SslCert,
+  } from './types';
 
-  
+  interface Props {
+    activeTab: NginxTab;
+    detectedOverviewPorts: string[];
+    firstTestError: (output: string) => string;
+    hasCertbot: boolean;
+    installInfo: NginxInstallInfo | null;
+    loadServiceStatus: () => void | Promise<void>;
+    loadSites: () => void | Promise<void>;
+    loadStats: () => void | Promise<void>;
+    loadTestResult: () => void | Promise<void>;
+    newSite: NewSiteConfig;
+    nginxServiceActions: NginxServiceActionItem[];
+    requestServiceAction: (action: NginxServiceAction) => void | Promise<void>;
+    runTest: () => void | Promise<void>;
+    serviceLoading: boolean;
+    serviceStatus: NginxServiceStatus | null;
+    showNewSiteForm: boolean;
+    sites: NginxSite[];
+    sitesLoading: boolean;
+    sslCerts: SslCert[];
+    stats: NginxStats | null;
+    statsLoading: boolean;
+    testAndReload: () => void | Promise<void>;
+    testLoading: boolean;
+    testResult: NginxTestResult | null;
+    totalProxiesCount: number;
+  }
 
-  let { activeTab = $bindable(), detectedOverviewPorts, firstTestError, hasCertbot, installInfo, loadServiceStatus, loadSites, loadStats, loadTestResult, newSite = $bindable(), nginxServiceActions, requestServiceAction, runTest, serviceLoading, serviceStatus, showNewSiteForm = $bindable(), sites, sitesLoading, sslCerts, stats, statsLoading, testAndReload, testLoading, testResult, totalProxiesCount }: any = $props();
+  let { activeTab = $bindable(), detectedOverviewPorts, firstTestError, hasCertbot, installInfo, loadServiceStatus, loadSites, loadStats, loadTestResult, newSite = $bindable(), nginxServiceActions, requestServiceAction, runTest, serviceLoading, serviceStatus, showNewSiteForm = $bindable(), sites, sitesLoading, sslCerts, stats, statsLoading, testAndReload, testLoading, testResult, totalProxiesCount }: Props = $props();
 </script>
 
         <div class="tab-section overview-section" style="display:flex; flex-direction:column; gap:14px;">
@@ -74,20 +85,10 @@
                 variant="outline" 
                 class="btn-sm" 
                 onclick={() => { activeTab = 'sites'; showNewSiteForm = true; }}
-                title="Create a new virtual host"
+                title="Create a new virtual host or reverse proxy"
               >
                 <Plus size={13} />
                 <span>New Site</span>
-              </Button>
-
-              <Button 
-                variant="outline" 
-                class="btn-sm" 
-                onclick={() => { newSite.is_proxy = true; activeTab = 'sites'; showNewSiteForm = true; }}
-                title="Create a reverse proxy config"
-              >
-                <ArrowUpRight size={13} />
-                <span>New Proxy</span>
               </Button>
 
               <Button 
@@ -321,7 +322,7 @@
                   <Server size={15} class="text-accent" />
                   <span>Environment Paths</span>
                 </div>
-                {#if installInfo.version}
+                {#if installInfo?.version}
                   <span class="version-display" style="padding:2px 8px; font-size:11px;">{installInfo.version}</span>
                 {/if}
               </div>

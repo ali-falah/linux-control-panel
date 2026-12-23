@@ -1291,6 +1291,11 @@ pub async fn nginx_list_configs() -> Result<Vec<NginxConfigFile>, String> {
             if !name.ends_with(".conf") {
                 continue;
             }
+            // Keep the sidebar aligned with `rp::nginx_config_path_valid`:
+            // only `/etc/nginx/nginx.conf` is allowed directly under `/etc/nginx`.
+            if *source == "nginx" && name != "nginx.conf" {
+                continue;
+            }
 
             files.push(NginxConfigFile {
                 name,

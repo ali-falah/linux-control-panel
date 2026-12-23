@@ -1,42 +1,50 @@
 <script lang="ts">
   import SearchBar from '../../components/ui/SearchBar.svelte';
   import FilterChips from '../../components/ui/FilterChips.svelte';
-  import Select from '../../components/ui/Select.svelte';
-  import TabGroup from '../../components/ui/TabGroup.svelte';
-  import { untrack } from 'svelte';
   import { tableFeatures } from '../../actions/tableFeatures';
   import Button from '../../components/ui/Button.svelte';
-  import Input from '../../components/ui/Input.svelte';
-  import Card from '../../components/ui/Card.svelte';
-  import Badge from '../../components/ui/Badge.svelte';
   import Table from '../../components/ui/Table.svelte';
   import Toggle from '../../components/ui/Toggle.svelte';
-  import DatePicker from '../../components/ui/DatePicker.svelte';
-  import ContextMenu from '../../components/ui/ContextMenu.svelte';
   import EmptyState from '../../components/ui/EmptyState.svelte';
-
-  import { invoke } from '@tauri-apps/api/core';
-  import { open as openDialog } from '@tauri-apps/plugin-dialog';
-  import { 
-    Server, Activity, Globe, FileCode, FolderOpen, FileText, Shield, 
-    Play, Square, RotateCcw, RefreshCw, CheckCircle, XCircle, AlertTriangle, ShieldAlert,
-    Plus, Trash2, Eye, EyeOff, Upload, FolderPlus, Edit3, Download, Copy, ListFilter, 
-    ChevronRight, ChevronDown, Lock, Clock, ArchiveRestore, Save, BarChart2, 
-    TerminalSquare, Filter, Search, Sparkles, Bot, Zap, TrendingUp, Radio, HardDrive, Compass, Layers, PieChart, ArrowUpRight, WrapText
+  import {
+    Server, Globe, FileCode, Trash2, Eye, EyeOff, Copy, Lock,
+    BarChart2, Sparkles, ArrowUpRight
   } from '@lucide/svelte';
-  import type { LucideIcon } from '@lucide/svelte';
   import { uiStore } from '../../stores/ui.svelte.ts';
-  import { statusStore } from '../../stores/status.svelte.ts';
-  import { aiStore } from '../../stores/aiStore.svelte.ts';
-  import PageHeader from '../../components/PageHeader.svelte';
-  import SideDrawer from '../../components/SideDrawer.svelte';
   import KebabMenu from '../../components/KebabMenu.svelte';
-  import ConfigDiffModal from '../../components/ConfigDiffModal.svelte';
-  import { portal } from '../../actions/portal.ts';
+  import type { NginxSite, NginxSiteSortKey, Pm2ProxyItem } from './types';
 
-  
+  interface Props {
+    confirmDeleteSite: (site: NginxSite) => void;
+    filteredSites: NginxSite[];
+    findPm2ForProxy?: (target: string) => Pm2ProxyItem | null;
+    handleSiteContextMenu: (e: MouseEvent, site: NginxSite) => void;
+    jumpToPm2Process?: (proc: Pm2ProxyItem) => void;
+    jumpToSiteLogs: (site: NginxSite, mode?: 'logs' | 'analytics') => void;
+    loadSites: () => void | Promise<void>;
+    openCloneModal: (site: NginxSite) => void;
+    openQuickSsl: (site: NginxSite) => void;
+    openSiteInEditor: (site: NginxSite) => void;
+    openSiteInspector: (site: NginxSite) => void;
+    showNewSiteForm: boolean;
+    siteAriaSort: (key: NginxSiteSortKey) => 'ascending' | 'descending' | 'none';
+    siteSearchQuery: string;
+    siteSortAsc: boolean;
+    siteSortIndicator: (key: NginxSiteSortKey) => string;
+    siteSortKey: NginxSiteSortKey;
+    siteSourceCounts: Record<string, number>;
+    siteSourceFilter: string;
+    siteSourceFilters: ReadonlyArray<{ id: string; label: string }>;
+    sites: NginxSite[];
+    sitesError: string | null;
+    sitesLoading: boolean;
+    sortSitesBy: (key: NginxSiteSortKey) => void;
+    toggleLoadingFor: string | null;
+    toggleSite: (site: NginxSite) => void | Promise<void>;
+    visibleSites: NginxSite[];
+  }
 
-  let { confirmDeleteSite, filteredSites, handleSiteContextMenu, jumpToSiteLogs, loadSites, openCloneModal, openQuickSsl, openSiteInEditor, openSiteInspector, showNewSiteForm = $bindable(), siteAriaSort, siteSearchQuery = $bindable(), siteSortAsc, siteSortIndicator, siteSortKey, siteSourceCounts, siteSourceFilter = $bindable(), siteSourceFilters, sites, sitesError, sitesLoading, sortSitesBy, toggleLoadingFor, toggleSite, visibleSites }: any = $props();
+  let { confirmDeleteSite, filteredSites, findPm2ForProxy, handleSiteContextMenu, jumpToPm2Process, jumpToSiteLogs, loadSites, openCloneModal, openQuickSsl, openSiteInEditor, openSiteInspector, showNewSiteForm = $bindable(), siteAriaSort, siteSearchQuery = $bindable(), siteSortAsc, siteSortIndicator, siteSortKey, siteSourceCounts, siteSourceFilter = $bindable(), siteSourceFilters, sites, sitesError, sitesLoading, sortSitesBy, toggleLoadingFor, toggleSite, visibleSites }: Props = $props();
 </script>
 
         <div class="tab-section">
@@ -161,10 +169,24 @@
                                 {/if}
                                 {#if site.proxies}
                                   {#each site.proxies as prx}
-                                    <span class="site-meta-pill proxy" title={`Proxy target: ${prx}`}>
-                                      <ArrowUpRight size={10} />
-                                      <span>{prx}</span>
-                                    </span>
+                                    {@const pm2Match = findPm2ForProxy ? findPm2ForProxy(prx) : null}
+                                    {#if pm2Match}
+                                      <button
+                                        type="button"
+                                        class="site-meta-pill proxy pm2-linked"
+                                        title={`Open PM2 app "${pm2Match.name}" (${pm2Match.status})`}
+                                        onclick={() => jumpToPm2Process?.(pm2Match)}
+                                      >
+                                        <span class="pm2-link-dot {pm2Match.status}"></span>
+                                        <span>{prx} · {pm2Match.name}</span>
+                                        <ArrowUpRight size={10} />
+                                      </button>
+                                    {:else}
+                                      <span class="site-meta-pill proxy" title={`Proxy target: ${prx}`}>
+                                        <ArrowUpRight size={10} />
+                                        <span>{prx}</span>
+                                      </span>
+                                    {/if}
                                   {/each}
                                 {/if}
                               </div>
@@ -437,6 +459,25 @@
 .site-meta-pill.proxy {
     color: var(--color-text-secondary);
   }
+.site-meta-pill.pm2-linked {
+    cursor: pointer;
+    border-color: color-mix(in srgb, var(--color-accent) 35%, var(--color-border));
+    color: var(--color-text-primary);
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+.site-meta-pill.pm2-linked:hover {
+    border-color: var(--color-accent);
+    background: var(--color-bg-hover);
+  }
+.pm2-link-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--color-text-muted);
+  }
+.pm2-link-dot.online { background: var(--color-success); }
+.pm2-link-dot.errored { background: var(--color-error); }
 .site-ports-cell {
     display: flex;
     align-items: center;
